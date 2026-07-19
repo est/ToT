@@ -15,7 +15,30 @@ export class ChatSessionDO extends DurableObject<Env> {
 
   /**
    * Main entry point for SSE streaming.
-   * Returns SSE Response that streams AI output.
+   *
+   * WHY: This method handles three distinct scenarios, in order of priority:
+   *
+   * 1. ALREADY COMPLETE: The AI finished before this connection arrived.
+   *    We replay the full content and close immediately. This handles:
+   *    - User closing tab and reopening after AI responds
+   *    - Multiple tabs accessing the same node
+   *    - DO hibernation recovery
+   *
+   * 2. ACTIVE STREAM: Another tab is currently receiving AI output.
+   *    We replay what's already been generated, then subscribe to the
+   *    ongoing broadcast. This enables multi-tab sync without duplicating
+   *    AI API calls.
+   *
+   * 3. NEW STREAM: No existing content or active stream.
+   *    We INSERT the user message (DO owns all D1 writes - Worker doesn't
+   *    touch D1 to avoid race conditions), then start streaming AI output.
+   *
+   * DESIGN DECISION: We use ctx.waitUntil instead of blockConcurrencyWhile
+   * because:
+   * - blockConcurrencyWhile blocks ALL requests to this DO until done
+   * - This would make the second tab hang while first tab is streaming
+   * - ctx.waitUntil lets the stream run in background while allowing
+   *   new connections to subscribe or get historical data
    */
   async chat(
     messages: LLMMessage[],
@@ -29,14 +52,22 @@ export class ChatSessionDO extends DurableObject<Env> {
     const writer = writable.getWriter();
     const encoder = new TextEncoder();
 
-    // Register subscriber
+    // Register this connection as a subscriber.
+    // WHY: We maintain a Map of active writers so we can broadcast to all
+    // connected clients simultaneously (multi-tab sync). Dead connections
+    // are cleaned up when their writer closes or throws.
     this.subscribers.set(streamId, writer);
     writer.closed.then(() => this.subscribers.delete(streamId)).catch(() => this.subscribers.delete(streamId));
 
-    // Check if we already have content for this node
+    // Check if we already have content for this node.
+    // WHY: D1 is our durable source of truth. If the AI response exists
+    // (complete or partial), we use it rather than re-generating.
     const existing = await this.getExistingContent(convId, nodeIdx);
 
-    // Check for active stream via DO storage
+    // Check for active stream via DO storage.
+    // WHY: In-memory subscribers are lost on DO hibernation, but ctx.storage
+    // persists across hibernation cycles. This lets us detect if another
+    // tab is currently streaming to this same node.
     const activeStreamKey = `stream:${convId}:${Array.from(nodeIdx).join(",")}`;
     const activeStreamMeta = await this.ctx.storage.get<{
       streamId: string;
@@ -45,7 +76,10 @@ export class ChatSessionDO extends DurableObject<Env> {
 
     if (existing) {
       if (existing.status === "complete") {
-        // Already done - replay full content and close
+        // CASE 1: Already done - replay full content and close immediately.
+        // WHY: This is the fast path for reconnection. No AI call needed,
+        // just return what we have. The [DONE] event tells the frontend
+        // the stream is complete.
         await writer.write(encoder.encode(`data: ${JSON.stringify({ content: existing.content })}\n\n`));
         await writer.write(encoder.encode("data: [DONE]\n\n"));
         await writer.close();
@@ -54,20 +88,26 @@ export class ChatSessionDO extends DurableObject<Env> {
         });
       }
 
-      // Check for stale stream (streaming > 5 minutes)
+      // Check for stale stream (streaming > 5 minutes).
+      // WHY: If the DO crashed or the AI API hung, the status stays
+      // "streaming" forever. We detect this by checking streaming_started_at
+      // and mark it as "interrupted" so the user can retry.
       if (existing.status === "streaming") {
         const meta = JSON.parse(existing.rawMeta || "{}");
         const streamingStartedAt = meta.streaming_started_at;
         if (streamingStartedAt && Date.now() - streamingStartedAt > 5 * 60 * 1000) {
-          // Stream is stale - mark as interrupted and start fresh
+          // Stream is stale - mark as interrupted and fall through to start fresh
           await this.persistProgress(existing.content, existing.modelId, convId, nodeIdx, "interrupted");
         } else if (activeStreamMeta && Date.now() - activeStreamMeta.startedAt < 5 * 60 * 1000) {
-          // Active stream exists and is fresh - subscribe to it
+          // CASE 2: Active stream exists and is fresh - subscribe to it.
+          // WHY: Another tab is currently streaming. We replay what's been
+          // generated so far, then the writer will receive future broadcasts
+          // via the same channel. No duplicate AI API call.
           if (existing.content) {
-            // Replay what we have so far
             await writer.write(encoder.encode(`data: ${JSON.stringify({ replay: existing.content })}\n\n`));
           }
-          // Wait for the stream to complete
+          // Just return the readable - the writer will receive data from
+          // the active streamAI() that's already running
           return new Response(readable, {
             headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive" },
           });
@@ -75,7 +115,10 @@ export class ChatSessionDO extends DurableObject<Env> {
       }
     }
 
-    // Insert user message if this is a new conversation node
+    // CASE 3: New stream - INSERT user message.
+    // WHY: DO owns all D1 writes to avoid race conditions with Worker.
+    // Previously Worker would INSERT then DO would UPDATE, causing ghost
+    // records if Worker INSERT succeeded but DO failed. Now DO does both.
     if (!existing) {
       const ts = Math.floor(Date.now() / 1000);
       await this.env.DB.prepare(
@@ -96,7 +139,10 @@ export class ChatSessionDO extends DurableObject<Env> {
       ).run();
     }
 
-    // Get model
+    // Get AI model configuration.
+    // WHY: We check this AFTER the INSERT so the user message is saved
+    // even if model config is missing. The error will be broadcast to
+    // the client, and the row in D1 will have status "error".
     const model = await this.getModel(modelId);
     if (!model) {
       await writer.write(encoder.encode(`data: ${JSON.stringify({ error: "No model configured" })}\n\n`));
@@ -107,20 +153,29 @@ export class ChatSessionDO extends DurableObject<Env> {
       });
     }
 
-    // Mark stream as active in DO storage
+    // Mark stream as active in DO storage.
+    // WHY: This persists across hibernation, unlike the in-memory subscribers
+    // Map. When a new connection arrives, it checks this to know if another
+    // tab is already streaming to this node.
     await this.ctx.storage.put(activeStreamKey, {
       streamId,
       startedAt: Date.now(),
     });
 
-    // Use ctx.waitUntil to run streaming in background (no blockConcurrencyWhile)
+    // Start streaming in background.
+    // WHY: ctx.waitUntil keeps the DO alive until the promise resolves,
+    // but does NOT block other requests to this DO. This lets new
+    // connections arrive and either subscribe (if still streaming) or
+    // get the completed content (if finished). We clean up the active
+    // stream marker when done.
     this.ctx.waitUntil(
       this.streamAI(messages, model, convId, nodeIdx, streamId, activeStreamKey).finally(() => {
-        // Clean up active stream marker
         this.ctx.storage.delete(activeStreamKey);
       })
     );
 
+    // Return the readable side immediately. The writer is receiving data
+    // from streamAI() in the background, which broadcasts to all subscribers.
     return new Response(readable, {
       headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive" },
     });
