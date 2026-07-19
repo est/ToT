@@ -299,6 +299,7 @@ window._graphClick = function(idx) {
 
 window.selectConv = async function(convId) {
   activeConvId = convId;
+  localStorage.setItem("activeConv", convId);
   await loadTree(convId);
   const withContent = treeNodes.filter(n => n.user_content);
   activeNodeIdx = withContent.length ? withContent[withContent.length - 1].idx.toLowerCase() : null;
@@ -773,6 +774,7 @@ async function init() {
   const route = parseRoute();
   if (route.convId) {
     activeConvId = route.convId;
+    localStorage.setItem("activeConv", activeConvId);
     await loadTree(activeConvId);
     activeNodeIdx = route.nodeIdx;
     if (!activeNodeIdx) {
