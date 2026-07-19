@@ -5,3 +5,4 @@ node_modules/
 .mimocode/
 
 docs/compose
+*.sublime-*
