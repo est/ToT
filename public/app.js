@@ -525,6 +525,8 @@ window._branch = async function(nodeIdx, heading) {
 
 document.getElementById("send").onclick = sendMessage;
 document.getElementById("input").addEventListener("keydown", (e) => {
+  // Don't submit during IME composition (e.g., Chinese input method)
+  if (e.isComposing) return;
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
 });
 document.getElementById("input").addEventListener("input", function() {
