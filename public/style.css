@@ -726,6 +726,18 @@ dialog::backdrop { background: rgba(0, 0, 0, .3); backdrop-filter: blur(2px); }
   background: var(--green-50);
 }
 
+.streaming-indicator {
+  color: var(--green-500);
+  font-size: 11px;
+  margin-left: 8px;
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
 .msg-content { max-width: 90%; }
 
 .highlight-flash {

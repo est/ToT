@@ -372,6 +372,8 @@ function renderMessages() {
 
 function renderNodeMessage(node) {
   const idx = node.idx.toLowerCase();
+  const meta = JSON.parse(node.meta || "{}");
+  const isStreaming = meta.status === "streaming";
   let html = "";
 
   html += `<div class="msg msg-user" id="msg-${idx}">
@@ -381,18 +383,102 @@ function renderNodeMessage(node) {
     </div>
   </div>`;
 
-  if (node.assistant_content) {
-    const rendered = renderMarkdown(node.assistant_content, idx);
-    html += `<div class="msg msg-assistant">
-      <div class="msg-content">
-        <div class="msg-label">AI</div>
-        <div class="msg-body" id="ai-body-${idx}">${rendered}</div>
-        <span class="msg-fold-btn" onclick="toggleFold('${idx}')">收起</span>
-      </div>
-    </div>`;
+  const content = node.assistant_content || "";
+  const rendered = content ? renderMarkdown(content, idx) : "";
+  const streamingIndicator = isStreaming ? '<span class="streaming-indicator">● streaming</span>' : "";
+  const foldBtn = content ? `<span class="msg-fold-btn" onclick="toggleFold('${idx}')">收起</span>` : "";
+
+  html += `<div class="msg msg-assistant" id="msg-ai-${idx}">
+    <div class="msg-content">
+      <div class="msg-label">AI ${streamingIndicator}</div>
+      <div class="msg-body" id="ai-body-${idx}">${rendered}</div>
+      ${foldBtn}
+    </div>
+  </div>`;
+
+  // If streaming, mark for live update
+  if (isStreaming) {
+    setTimeout(() => connectToStreamingNode(idx), 0);
   }
 
   return html;
+}
+
+// Track which nodes we're already connected to
+const streamingConnections = new Set();
+
+async function connectToStreamingNode(nodeIdx) {
+  if (streamingConnections.has(nodeIdx)) return;
+  if (!activeConvId) return;
+
+  streamingConnections.add(nodeIdx);
+
+  const msgBody = document.getElementById(`ai-body-${nodeIdx}`);
+  if (!msgBody) { streamingConnections.delete(nodeIdx); return; }
+
+  try {
+    // Use GET /stream/result to check status, then connect to SSE
+    const statusRes = await get(`/stream/result?conv_id=${activeConvId}&node_idx=${nodeIdx}`);
+    if (statusRes && statusRes.status !== "streaming") {
+      // Already complete, just update the content
+      if (statusRes.content) {
+        msgBody.innerHTML = renderMarkdown(statusRes.content, nodeIdx);
+      }
+      streamingConnections.delete(nodeIdx);
+      return;
+    }
+
+    // Connect to SSE for live updates
+    const response = await fetch(`/api/chat/send/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        data: {
+          conv_id: activeConvId,
+          message: "", // Not used for reconnect, but required
+          node_idx: nodeIdx,
+          model_id: selectedModelId || undefined,
+        },
+      }),
+    });
+
+    if (!response.ok) { streamingConnections.delete(nodeIdx); return; }
+
+    let fullContent = statusRes?.content || "";
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    await parseSSEStream(reader, {
+      onReplay: (c) => {
+        fullContent = c;
+        if (msgBody) {
+          msgBody.innerHTML = renderMarkdown(fullContent, nodeIdx);
+        }
+      },
+      onContent: (c) => {
+        fullContent += c;
+        if (msgBody) {
+          msgBody.innerHTML = renderMarkdown(fullContent, nodeIdx);
+          document.getElementById("messages").scrollTop = document.getElementById("messages").scrollHeight;
+        }
+      },
+      onDone: () => {
+        streamingConnections.delete(nodeIdx);
+        // Remove streaming indicator
+        const indicator = document.querySelector(`#msg-ai-${nodeIdx} .streaming-indicator`);
+        if (indicator) indicator.remove();
+      },
+      onError: (err) => {
+        streamingConnections.delete(nodeIdx);
+        if (msgBody) {
+          msgBody.innerHTML += `<div class="msg-error"><span>Error: ${esc(err)}</span></div>`;
+        }
+      }
+    });
+  } catch {
+    streamingConnections.delete(nodeIdx);
+  }
 }
 
 function renderMarkdown(text, nodeIdx) {
