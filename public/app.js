@@ -7,6 +7,7 @@ async function post(path, data) {
     body: JSON.stringify({ data }),
   });
   const json = await res.json();
+  if (json.em === "unauthorized") { location.href = "/login"; return; }
   if (json.em) throw new Error(json.em);
   return json.data;
 }
@@ -14,6 +15,7 @@ async function post(path, data) {
 async function get(path) {
   const res = await fetch(`${API}${path}`);
   const json = await res.json();
+  if (json.em === "unauthorized") { location.href = "/login"; return null; }
   if (json.em) throw new Error(json.em);
   return json.data;
 }
@@ -22,10 +24,13 @@ let conversations = [];
 let activeConvId = null;
 let activeNodeIdx = null;
 let treeNodes = [];
+let conversation = null;
 let sending = false;
 let currentUser = null;
 let availableModels = [];
 let selectedModelId = localStorage.getItem("selectedModel") || "";
+let currentStreamNodeIdx = null;
+let convFilter = "";
 
 const LANE_W = 24;
 const ROW_H = 32;
@@ -51,6 +56,13 @@ function navigateTo(path) {
   applyRoute();
 }
 
+function updateUrl() {
+  const path = activeConvId
+    ? `/conv/${activeConvId}${activeNodeIdx ? "/" + activeNodeIdx : ""}`
+    : "/";
+  history.replaceState(null, "", path);
+}
+
 async function applyRoute() {
   const route = parseRoute();
 
@@ -62,11 +74,15 @@ async function applyRoute() {
   if (route.convId && route.convId !== activeConvId) {
     activeConvId = route.convId;
     activeNodeIdx = route.nodeIdx;
-    await loadTree(activeConvId);
-    if (!activeNodeIdx) {
-      const withContent = treeNodes.filter(n => n.user_content);
-      if (withContent.length) activeNodeIdx = withContent[withContent.length - 1].idx.toLowerCase();
+    try {
+      await loadTree(activeConvId);
+    } catch {
+      activeConvId = null;
+      await loadConversations();
+      navigateTo("/");
+      return;
     }
+    if (!activeNodeIdx) activeNodeIdx = defaultFocus();
     if (activeNodeIdx) localStorage.setItem(`focus_${activeConvId}`, activeNodeIdx);
     renderSidebar();
     renderMessages();
@@ -74,6 +90,7 @@ async function applyRoute() {
     activeConvId = null;
     activeNodeIdx = null;
     treeNodes = [];
+    conversation = null;
     renderSidebar();
     renderMessages();
   }
@@ -109,22 +126,31 @@ async function loadModels() {
 function renderModelSelect() {
   const select = document.getElementById("model-select");
   if (!availableModels.length) {
-    select.innerHTML = '<option value="">No models</option>';
+    select.innerHTML = '<option value="">没有可用模型</option>';
     select.disabled = true;
     return;
   }
 
   select.disabled = false;
+
+  // Older localStorage values stored model_id instead of the row id.
+  if (selectedModelId && !availableModels.some(m => m.id === selectedModelId)) {
+    if (!availableModels.some(m => m.model_id === selectedModelId)) {
+      selectedModelId = "";
+    }
+  }
+
   select.innerHTML = availableModels.map(m => {
     const label = m.display_name || m.model_id;
-    const provider = m.provider_name ? ` (${m.provider_name})` : '';
-    const defaultMark = m.is_default ? ' ★' : '';
-    return `<option value="${m.model_id}" ${m.model_id === selectedModelId ? 'selected' : ''}>${label}${provider}${defaultMark}</option>`;
-  }).join('');
+    const provider = m.provider_name ? ` (${m.provider_name})` : "";
+    const defaultMark = m.is_default ? " ★" : "";
+    return `<option value="${esc(m.id)}" ${m.id === selectedModelId ? "selected" : ""}>${esc(label)}${esc(provider)}${defaultMark}</option>`;
+  }).join("");
 
-  if (!selectedModelId && availableModels.length) {
-    const defaultModel = availableModels.find(m => m.is_default) || availableModels[0];
-    selectedModelId = defaultModel.model_id;
+  if (!selectedModelId || !availableModels.some(m => m.id === selectedModelId)) {
+    const fallback = availableModels.find(m => m.is_default) || availableModels[0];
+    selectedModelId = fallback.id;
+    localStorage.setItem("selectedModel", selectedModelId);
     select.value = selectedModelId;
   }
 }
@@ -137,22 +163,52 @@ document.getElementById("model-select").onchange = (e) => {
 // --- Conversations ---
 
 async function loadConversations() {
-  conversations = await get("/list");
+  conversations = await get("/list") || [];
   renderSidebar();
+}
+
+function defaultFocus() {
+  if (!treeNodes.length) return null;
+  let idx = treeNodes[treeNodes.length - 1].idx.toLowerCase();
+  while (true) {
+    const children = nodeChildren(idx);
+    if (!children.length) return idx;
+    idx = children[children.length - 1].idx.toLowerCase();
+  }
 }
 
 function renderSidebar() {
   const tree = document.getElementById("tree");
   if (!conversations.length) {
-    tree.innerHTML = '<div class="tree-empty">No conversations yet</div>';
+    tree.innerHTML = '<div class="tree-empty">还没有会话</div>';
     return;
   }
 
-  const convListHtml = conversations.map(c =>
-    `<div class="tree-item ${c.conv_id === activeConvId ? "active" : ""}" onclick="selectConv('${c.conv_id}')">
-      <span class="tree-item-label">${esc(c.title || c.user_content || "Untitled")}</span>
-    </div>`
-  ).join("");
+  const filtered = conversations.filter(c => {
+    if (!convFilter) return true;
+    const haystack = `${c.title || ""} ${c.preview || ""}`.toLowerCase();
+    return haystack.includes(convFilter.toLowerCase());
+  });
+
+  if (!filtered.length) {
+    tree.innerHTML = `<div class="tree-empty">没有匹配的会话</div>`;
+    return;
+  }
+
+  const convListHtml = filtered.map(c => {
+    const active = c.id === activeConvId ? " active" : "";
+    const label = c.title || c.preview || "未命名";
+    const focus = c.id === activeConvId ? (activeNodeIdx || "") : "";
+    return `<div class="tree-item${active}" onclick="selectConv('${c.id}')">
+      <span class="tree-item-label">${esc(label)}</span>
+      <span class="tree-item-time" title="${new Date((c.updated_at || 0) * 1000).toLocaleString()}">${relativeTime(c.updated_at)}</span>
+      <span class="conv-actions">
+        <button title="导出 Markdown" onclick="event.stopPropagation();exportConv('${c.id}','${focus}')">⇩</button>
+        <button title="重命名" onclick="event.stopPropagation();renameConv('${c.id}')">✎</button>
+        <button title="删除" onclick="event.stopPropagation();deleteConv('${c.id}')">×</button>
+      </span>
+    </div>`;
+  }).join("");
 
   if (activeConvId && treeNodes.length) {
     tree.innerHTML = `<div class="conv-list">${convListHtml}</div>
@@ -169,100 +225,49 @@ function renderSidebar() {
 function renderGraph() {
   if (!treeNodes.length) return "";
 
-  const laneMap = new Map();
-  let maxLane = 0;
+  // x = tree depth, y = creation order. Siblings share a column instead of
+  // fanning out diagonally, which stays readable with many branches.
+  const depthOf = (node) => ((node.prefix_idx || "").length / 4) | 0;
+  let maxDepth = 0;
+  for (const node of treeNodes) maxDepth = Math.max(maxDepth, depthOf(node));
 
-  // Build parent -> children map
-  const childrenOf = new Map();
-  for (const node of treeNodes) {
-    const idx = node.idx.toLowerCase();
-    const prefix = (node.prefix_idx || "").toLowerCase();
-    const scatterFrom = node.scatter_from ? node.scatter_from.toLowerCase() : null;
-    
-    let parentId = null;
-    if (scatterFrom) {
-      parentId = scatterFrom;
-    } else if (prefix) {
-      parentId = prefix.slice(-4);
-    }
-    
-    if (parentId) {
-      if (!childrenOf.has(parentId)) childrenOf.set(parentId, []);
-      childrenOf.get(parentId).push(idx);
-    }
-  }
-
-  // Assign lanes: first child inherits parent lane, subsequent children get new lanes
-  const childIndex = new Map(); // track which child number we're on for each parent
-
-  for (const node of treeNodes) {
-    const idx = node.idx.toLowerCase();
-    const prefix = (node.prefix_idx || "").toLowerCase();
-    const scatterFrom = node.scatter_from ? node.scatter_from.toLowerCase() : null;
-
-    if (scatterFrom) {
-      const parentLane = laneMap.get(scatterFrom) ?? 0;
-      const siblings = childrenOf.get(scatterFrom) || [];
-      const myIndex = siblings.indexOf(idx);
-      laneMap.set(idx, parentLane + 1 + (myIndex > 0 ? myIndex : 0));
-    } else if (prefix) {
-      const lastAncestor = prefix.slice(-4);
-      const parentLane = laneMap.get(lastAncestor) ?? 0;
-      const siblings = childrenOf.get(lastAncestor) || [];
-      const myIndex = siblings.indexOf(idx);
-      
-      if (myIndex <= 0) {
-        // First child: inherit parent lane
-        laneMap.set(idx, parentLane);
-      } else {
-        // Subsequent children: offset to new lane
-        laneMap.set(idx, parentLane + myIndex);
-      }
-    } else {
-      laneMap.set(idx, 0);
-    }
-    maxLane = Math.max(maxLane, laneMap.get(idx));
-  }
-
-  const svgW = (maxLane + 2) * LANE_W + 280;
+  const labelX = 14 + (maxDepth + 1) * LANE_W + 10;
+  const svgW = labelX + 260;
   const svgH = treeNodes.length * ROW_H + 16;
+  const focusIdx = (activeNodeIdx || "").toLowerCase();
 
   let svg = `<svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" xmlns="http://www.w3.org/2000/svg">`;
-
-  const focusIdx = (activeNodeIdx || "").toLowerCase();
 
   for (let i = 0; i < treeNodes.length; i++) {
     const node = treeNodes[i];
     const idx = node.idx.toLowerCase();
     const prefix = (node.prefix_idx || "").toLowerCase();
-    const scatterFrom = node.scatter_from ? node.scatter_from.toLowerCase() : null;
-    const lane = laneMap.get(idx) ?? 0;
-    const cx = 14 + lane * LANE_W;
+    const depth = depthOf(node);
+    const cx = 14 + depth * LANE_W;
     const cy = 14 + i * ROW_H;
-    const color = laneColor(lane);
+    const color = laneColor(depth);
     const isFocus = idx === focusIdx;
 
+    let status = "complete";
+    try { status = JSON.parse(node.meta || "{}").status || "complete"; } catch {}
+
     if (prefix) {
-      const lastAncestor = prefix.slice(-4);
-      const parentLane = laneMap.get(lastAncestor) ?? 0;
-      const parentRow = treeNodes.findIndex(n => n.idx.toLowerCase() === lastAncestor);
+      const parentId = prefix.slice(-4);
+      const parentRow = treeNodes.findIndex(n => n.idx.toLowerCase() === parentId);
       if (parentRow >= 0) {
-        const px = 14 + parentLane * LANE_W;
+        const px = 14 + depthOf(treeNodes[parentRow]) * LANE_W;
         const py = 14 + parentRow * ROW_H;
-        if (lane !== parentLane) {
-          svg += `<path d="M${px},${py + DOT_R} C${px},${py + ROW_H / 2} ${cx},${cy - ROW_H / 2} ${cx},${cy - DOT_R}" stroke="${color}" stroke-width="2" fill="none" opacity="0.6"/>`;
-        } else {
-          svg += `<line x1="${px}" y1="${py + DOT_R}" x2="${cx}" y2="${cy - DOT_R}" stroke="${color}" stroke-width="2" opacity="0.4"/>`;
-        }
+        svg += `<path d="M${px},${py + DOT_R} C${px},${py + ROW_H / 2} ${cx},${cy - ROW_H / 2} ${cx},${cy - DOT_R}" stroke="${color}" stroke-width="1.5" fill="none" opacity="0.45"/>`;
       }
     }
 
-    svg += `<circle cx="${cx}" cy="${cy}" r="${isFocus ? DOT_R + 1 : DOT_R}" fill="${isFocus ? color : "#fff"}" stroke="${color}" stroke-width="${isFocus ? 2.5 : 2}" style="cursor:pointer" onclick="window._graphClick('${idx}')"/>`;
+    const fill = isFocus ? color : (status === "error" ? "#fee2e2" : "#fff");
+    const stroke = status === "error" ? "#ef4444" : color;
+    svg += `<circle cx="${cx}" cy="${cy}" r="${isFocus ? DOT_R + 1 : DOT_R}" fill="${fill}" stroke="${stroke}" stroke-width="${isFocus ? 2.5 : 2}" style="cursor:pointer" onclick="window._graphClick('${idx}')"/>`;
 
     const label = node.title || (node.user_content ? node.user_content.slice(0, 50) : "");
     if (label) {
-      const labelX = 14 + (maxLane + 1) * LANE_W + 10;
-      svg += `<text x="${labelX}" y="${cy + 4}" font-size="12" fill="${isFocus ? '#1a1a1a' : '#888'}" font-weight="${isFocus ? '600' : '400'}" font-family="system-ui" style="cursor:pointer" onclick="window._graphClick('${idx}')">${esc(label)}</text>`;
+      svg += `<text x="${labelX}" y="${cy + 4}" font-size="12" fill="${isFocus ? "#1a1a1a" : "#888"}" font-weight="${isFocus ? "600" : "400"}" font-family="system-ui" style="cursor:pointer" onclick="window._graphClick('${idx}')">${esc(label)}</text>`;
     }
   }
 
@@ -274,46 +279,116 @@ function scrollGraphToFocus() {
   const wrap = document.getElementById("graph-wrap");
   if (!wrap) return;
   const focusIdx = (activeNodeIdx || "").toLowerCase();
-  const focusNode = treeNodes.find(n => n.idx.toLowerCase() === focusIdx);
-  if (!focusNode) return;
-  const row = treeNodes.indexOf(focusNode);
-  const targetY = row * ROW_H;
-  wrap.scrollTop = Math.max(0, targetY - wrap.clientHeight / 2);
+  const row = treeNodes.findIndex(n => n.idx.toLowerCase() === focusIdx);
+  if (row < 0) return;
+  wrap.scrollTop = Math.max(0, row * ROW_H - wrap.clientHeight / 2);
 }
 
-window._graphClick = function(idx) {
+window.focusNode = function (idx) {
+  idx = (idx || "").toLowerCase();
+  if (!activeConvId || !treeNodes.some(n => n.idx.toLowerCase() === idx)) return;
   activeNodeIdx = idx;
   localStorage.setItem(`focus_${activeConvId}`, idx);
-  navigateTo(`/conv/${activeConvId}/${idx}`);
+  updateUrl();
   renderSidebar();
   renderMessages();
-  const el = document.getElementById("msg-" + idx);
-  if (el) {
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
-    el.classList.add("highlight-flash");
-    setTimeout(() => el.classList.remove("highlight-flash"), 1200);
-  }
+  requestAnimationFrame(() => {
+    const el = document.getElementById("msg-" + idx);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.classList.add("highlight-flash");
+      setTimeout(() => el.classList.remove("highlight-flash"), 1200);
+    }
+  });
 };
+
+window._graphClick = window.focusNode;
+
+// --- Tree navigation helpers ---
+
+function nodeChildren(idx) {
+  return treeNodes.filter(n => (n.prefix_idx || "").slice(-4).toLowerCase() === idx);
+}
+
+function nodeSiblings(idx) {
+  const node = treeNodes.find(n => n.idx.toLowerCase() === idx);
+  if (!node) return [];
+  const parent = (node.prefix_idx || "").slice(-4).toLowerCase();
+  return treeNodes.filter(n => {
+    if (n.idx.toLowerCase() === idx) return false;
+    return (n.prefix_idx || "").slice(-4).toLowerCase() === parent;
+  });
+}
+
+function branchChip(node) {
+  const idx = node.idx.toLowerCase();
+  const isCurrent = idx === (activeNodeIdx || "").toLowerCase();
+  let status = "";
+  try { status = JSON.parse(node.meta || "{}").status || ""; } catch {}
+  const label = (node.title || node.user_content || idx).slice(0, 40);
+  const mark = status === "streaming" ? "● " : status === "error" ? "! " : status === "interrupted" ? "‖ " : "";
+  return `<button class="branch-chip${isCurrent ? " current" : ""}" title="${esc(node.user_content || "")}" onclick="focusNode('${idx}')">${mark}${esc(label)}</button>`;
+}
 
 // --- Actions ---
 
-window.selectConv = async function(convId) {
+window.selectConv = async function (convId) {
+  try {
+    await loadTree(convId);
+  } catch {
+    await loadConversations();
+    if (!conversations.some(c => c.id === convId)) {
+      activeConvId = null;
+      localStorage.removeItem("activeConv");
+      navigateTo("/");
+      return;
+    }
+    return;
+  }
   activeConvId = convId;
   localStorage.setItem("activeConv", convId);
-  await loadTree(convId);
-  const withContent = treeNodes.filter(n => n.user_content);
-  activeNodeIdx = withContent.length ? withContent[withContent.length - 1].idx.toLowerCase() : null;
+  const saved = localStorage.getItem(`focus_${convId}`);
+  activeNodeIdx = (saved && treeNodes.some(n => n.idx.toLowerCase() === saved)) ? saved : defaultFocus();
   if (activeNodeIdx) localStorage.setItem(`focus_${convId}`, activeNodeIdx);
-  navigateTo(`/conv/${convId}${activeNodeIdx ? "/" + activeNodeIdx : ""}`);
+  updateUrl();
   renderSidebar();
   renderMessages();
-  if (isMobile()) {
-    document.getElementById("sidebar").classList.remove("visible");
-    document.getElementById("sidebar-overlay").classList.remove("visible");
-  }
+  if (isMobile()) closeSidebar();
 };
 
-window.toggleFold = function(idx) {
+window.renameConv = async function (convId) {
+  const current = conversations.find(c => c.id === convId);
+  const title = prompt("重命名会话", current?.title || "");
+  if (!title || !title.trim()) return;
+  try {
+    await post("/conversation/rename", { conv_id: convId, title: title.trim() });
+    await loadConversations();
+    if (convId === activeConvId) {
+      await loadTree(convId);
+      renderMessages();
+    }
+  } catch (err) { alert(err.message); }
+};
+
+window.deleteConv = async function (convId) {
+  if (!confirm("删除这个会话及其所有分支？不可恢复。")) return;
+  try {
+    await post("/conversation/delete", { conv_id: convId });
+    if (convId === activeConvId) {
+      activeConvId = null;
+      activeNodeIdx = null;
+      treeNodes = [];
+      conversation = null;
+      localStorage.removeItem("activeConv");
+      navigateTo("/");
+    }
+    await loadConversations();
+    renderSidebar();
+    renderMessages();
+  } catch (err) { alert(err.message); }
+};
+
+window.toggleFold = function (idx) {
   const body = document.getElementById("ai-body-" + idx);
   if (!body) return;
   body.classList.toggle("folded");
@@ -322,7 +397,10 @@ window.toggleFold = function(idx) {
 };
 
 async function loadTree(convId) {
-  treeNodes = await get(`/tree?conv_id=${convId}`);
+  const data = await get(`/tree?conv_id=${convId}`);
+  if (!data) return;
+  conversation = data.conversation;
+  treeNodes = data.nodes || [];
 }
 
 // --- Messages ---
@@ -332,8 +410,8 @@ function renderMessages() {
   const title = document.getElementById("main-header-title");
 
   if (!activeConvId || !treeNodes.length) {
-    title.innerHTML = isMobile() ? '<span class="brand">ToT 🌲</span> 新对话' : "Select a conversation";
-    container.innerHTML = `<div class="empty-state"><div class="empty-state-icon">&gt;_</div><div class="empty-state-text">Start a new conversation</div></div>`;
+    title.innerHTML = isMobile() ? '<span class="brand">ToT 🌲</span> 新对话' : "新对话";
+    container.innerHTML = `<div class="empty-state"><div class="empty-state-icon">&gt;_</div><div class="empty-state-text">开始新的对话</div></div>`;
     return;
   }
 
@@ -343,8 +421,7 @@ function renderMessages() {
   if (focusIdx) {
     const focusNode = treeNodes.find(n => n.idx.toLowerCase() === focusIdx);
     if (focusNode) {
-      const prefix = (focusNode.prefix_idx || "").toLowerCase();
-      const ancestorIdxes = prefix.match(/.{4}/g) || [];
+      const ancestorIdxes = (focusNode.prefix_idx || "").toLowerCase().match(/.{4}/g) || [];
       pathNodes = ancestorIdxes
         .map(hex => treeNodes.find(n => n.idx.toLowerCase() === hex))
         .filter(Boolean);
@@ -355,336 +432,467 @@ function renderMessages() {
   }
 
   pathNodes = pathNodes.filter(n => n.user_content || n.assistant_content);
-  const convTitle = treeNodes[0]?.title || "Chat";
+  const convTitle = conversation?.title || treeNodes[0]?.title || "Chat";
   title.innerHTML = isMobile() ? `<span class="brand">ToT 🌲</span> ${esc(convTitle)}` : esc(convTitle);
+  document.title = `${convTitle} · Tree of Threads`;
 
   if (!pathNodes.length) {
-    container.innerHTML = `<div class="empty-state"><div class="empty-state-text">No messages yet</div></div>`;
+    container.innerHTML = `<div class="empty-state"><div class="empty-state-text">还没有消息</div></div>`;
     return;
   }
 
-  let html = "";
-  for (const node of pathNodes) {
-    html += renderNodeMessage(node);
-  }
-  container.innerHTML = html;
+  container.innerHTML = pathNodes.map(renderNodeMessage).join("");
   container.scrollTop = container.scrollHeight;
 }
 
 function renderNodeMessage(node) {
   const idx = node.idx.toLowerCase();
-  const meta = JSON.parse(node.meta || "{}");
-  const isStreaming = meta.status === "streaming";
-  let html = "";
+  let meta = {};
+  try { meta = JSON.parse(node.meta || "{}"); } catch {}
+  const status = meta.status || "complete";
+  const content = node.assistant_content || "";
 
-  html += `<div class="msg msg-user" id="msg-${idx}">
+  const statusBadge =
+    status === "streaming" ? '<span class="streaming-indicator">● streaming</span>' :
+    status === "interrupted" ? '<span class="msg-status interrupted">已停止</span>' :
+    status === "error" ? '<span class="msg-status error">出错了</span>' : "";
+
+  const totalTokens = meta.usage?.total_tokens;
+  const usageBadge = totalTokens
+    ? `<span class="msg-usage" title="${esc(meta.model_id || "")}">${totalTokens} tok</span>`
+    : "";
+
+  const note = (status === "interrupted" || status === "error")
+    ? `<div class="msg-note">${status === "error"
+        ? esc(meta.error || "generation failed")
+        : "生成被中断，已保留当前内容。"}
+        <button class="msg-retry-btn" onclick="retryNode('${idx}')">重试</button>
+      </div>`
+    : "";
+
+  const rendered = content ? renderMarkdown(content) : "";
+  const foldBtn = content ? `<span class="msg-fold-btn" onclick="toggleFold('${idx}')">收起</span>` : "";
+  const copyBtn = content ? `<span class="msg-fold-btn" onclick="copyMessage('${idx}', this)">复制</span>` : "";
+
+  const children = nodeChildren(idx);
+  const siblings = idx === (activeNodeIdx || "").toLowerCase() ? nodeSiblings(idx) : [];
+  const chips = (list) => list.slice(0, 10).map(branchChip).join("") +
+    (list.length > 10 ? `<span class="branch-more">+${list.length - 10}</span>` : "");
+
+  const childLinks = children.length
+    ? `<div class="branch-links"><span class="branch-links-label">分支</span>${chips(children)}</div>`
+    : "";
+  const siblingLinks = siblings.length
+    ? `<div class="branch-links"><span class="branch-links-label">同层</span>${chips(siblings)}</div>`
+    : "";
+
+  const userHtml = `<div class="msg msg-user" id="msg-${idx}">
     <div class="msg-content">
-      <div class="msg-label">You</div>
+      <div class="msg-label">You <button class="msg-del" title="删除这条消息及其子分支" onclick="deleteNode('${idx}')">×</button></div>
       <div class="msg-body">${esc(node.user_content)}</div>
     </div>
   </div>`;
 
-  const content = node.assistant_content || "";
-  const rendered = content ? renderMarkdown(content, idx) : "";
-  const streamingIndicator = isStreaming ? '<span class="streaming-indicator">● streaming</span>' : "";
-  const foldBtn = content ? `<span class="msg-fold-btn" onclick="toggleFold('${idx}')">收起</span>` : "";
-
-  html += `<div class="msg msg-assistant" id="msg-ai-${idx}">
+  const aiHtml = `<div class="msg msg-assistant" id="msg-ai-${idx}">
     <div class="msg-content">
-      <div class="msg-label">AI ${streamingIndicator}</div>
-      <div class="msg-body" id="ai-body-${idx}">${rendered}</div>
+      <div class="msg-label">AI ${statusBadge}${usageBadge}</div>
+      <div class="msg-body${content ? "" : " empty"}" id="ai-body-${idx}" data-node-idx="${idx}">${rendered}</div>
+      ${note}
+      ${childLinks}
+      ${siblingLinks}
       ${foldBtn}
+      ${copyBtn}
     </div>
   </div>`;
 
-  // If streaming, mark for live update
-  if (isStreaming) {
-    setTimeout(() => connectToStreamingNode(idx), 0);
-  }
-
-  return html;
+  if (status === "streaming") setTimeout(() => connectToStreamingNode(idx), 0);
+  return userHtml + aiHtml;
 }
 
-// Track which nodes we're already connected to
+// Track which nodes we're already subscribed to.
 const streamingConnections = new Set();
 
 async function connectToStreamingNode(nodeIdx) {
-  if (streamingConnections.has(nodeIdx)) return;
-  if (!activeConvId) return;
+  if (streamingConnections.has(nodeIdx) || !activeConvId) return;
+  if (!document.getElementById(`ai-body-${nodeIdx}`)) return;
 
   streamingConnections.add(nodeIdx);
-
-  const msgBody = document.getElementById(`ai-body-${nodeIdx}`);
-  if (!msgBody) { streamingConnections.delete(nodeIdx); return; }
-
   try {
-    // Use GET /stream/result to check status, then connect to SSE
-    const statusRes = await get(`/stream/result?conv_id=${activeConvId}&node_idx=${nodeIdx}`);
-    if (statusRes && statusRes.status !== "streaming") {
-      // Already complete, just update the content
-      if (statusRes.content) {
-        msgBody.innerHTML = renderMarkdown(statusRes.content, nodeIdx);
-      }
+    const res = await fetch(`${API}/node/stream?conv_id=${activeConvId}&node_idx=${nodeIdx}`);
+    if (res.status === 202) {
       streamingConnections.delete(nodeIdx);
+      setTimeout(() => connectToStreamingNode(nodeIdx), 600);
       return;
     }
-
-    // Connect to SSE for live updates
-    const response = await fetch(`/api/chat/send/stream`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        data: {
-          conv_id: activeConvId,
-          message: "", // Not used for reconnect, but required
-          node_idx: nodeIdx,
-          model_id: selectedModelId || undefined,
-        },
-      }),
-    });
-
-    if (!response.ok) { streamingConnections.delete(nodeIdx); return; }
-
-    let fullContent = statusRes?.content || "";
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    await parseSSEStream(reader, {
-      onReplay: (c) => {
-        fullContent = c;
-        if (msgBody) {
-          msgBody.innerHTML = renderMarkdown(fullContent, nodeIdx);
-        }
-      },
-      onContent: (c) => {
-        fullContent += c;
-        if (msgBody) {
-          msgBody.innerHTML = renderMarkdown(fullContent, nodeIdx);
-          document.getElementById("messages").scrollTop = document.getElementById("messages").scrollHeight;
-        }
-      },
-      onDone: () => {
-        streamingConnections.delete(nodeIdx);
-        // Remove streaming indicator
-        const indicator = document.querySelector(`#msg-ai-${nodeIdx} .streaming-indicator`);
-        if (indicator) indicator.remove();
-      },
-      onError: (err) => {
-        streamingConnections.delete(nodeIdx);
-        if (msgBody) {
-          msgBody.innerHTML += `<div class="msg-error"><span>Error: ${esc(err)}</span></div>`;
-        }
-      }
-    });
+    if (!res.ok) { streamingConnections.delete(nodeIdx); return; }
+    await consumeSSE(res, streamHandlers(nodeIdx, ""));
   } catch {
     streamingConnections.delete(nodeIdx);
   }
 }
 
-function renderMarkdown(text, nodeIdx) {
-  let html;
-  if (typeof marked !== "undefined") {
-    html = marked.parse(text);
-  } else {
-    html = `<pre style="white-space:pre-wrap">${esc(text)}</pre>`;
-  }
-  return html.replace(
-    /<h2>(.*?)<\/h2>/g,
-    (_, heading) => `<h2 class="branch-heading" onclick="window._branch('${nodeIdx}', '${esc(heading).replace(/'/g, "\\'")}')">▸ ${heading}</h2>`
-  );
-}
-
-window._branch = async function(nodeIdx, heading) {
+window.retryNode = async function (nodeIdx) {
   if (!activeConvId) return;
-  const msg = prompt(`Branch to "${heading}" — enter your question:`);
-  if (!msg) return;
-
-  const container = document.getElementById("messages");
-  container.innerHTML += `<div class="msg msg-user"><div class="msg-content"><div class="msg-label">You</div><div class="msg-body">${esc(msg)}</div></div></div>
-    <div class="msg msg-assistant msg-loading"><div class="msg-content"><div class="msg-label">AI</div><div class="msg-body"><em>Thinking...</em></div></div></div>`;
-  container.scrollTop = container.scrollHeight;
+  const body = document.getElementById(`ai-body-${nodeIdx}`);
+  if (!body) return;
+  body.innerHTML = "";
+  const wrap = document.getElementById(`msg-ai-${nodeIdx}`);
+  if (wrap) {
+    wrap.querySelectorAll(".msg-note, .msg-status, .streaming-indicator").forEach(el => el.remove());
+    wrap.querySelector(".msg-label")?.insertAdjacentHTML("beforeend", '<span class="streaming-indicator">● streaming</span>');
+  }
+  currentStreamNodeIdx = nodeIdx;
+  setSendingUI(true);
 
   try {
-    const result = await post("/branch", { conv_id: activeConvId, node_idx: nodeIdx, heading, message: msg, model_id: selectedModelId || undefined });
-    if (result.idx) {
-      activeNodeIdx = result.idx.toLowerCase();
-      localStorage.setItem(`focus_${activeConvId}`, activeNodeIdx);
-      navigateTo(`/conv/${activeConvId}/${activeNodeIdx}`);
+    const res = await fetch(`${API}/node/retry`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data: { conv_id: activeConvId, node_idx: nodeIdx, model_id: selectedModelId || undefined } }),
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.em || `HTTP ${res.status}`);
     }
-    await loadTree(activeConvId);
-    renderSidebar();
-    renderMessages();
+    await consumeSSE(res, streamHandlers(nodeIdx, ""));
+    await refreshAfterStream();
   } catch (err) {
-    removeLoadingPlaceholder();
-    container.innerHTML += `<div class="msg msg-error"><div class="msg-body">Error: ${esc(err.message)}</div></div>`;
+    currentStreamNodeIdx = null;
+    if (wrap) wrap.querySelectorAll(".streaming-indicator").forEach(el => el.remove());
+    body.innerHTML = `<div class="msg-error"><span>Error: ${esc(err.message)}</span></div>`;
+  } finally {
+    setSendingUI(false);
   }
+};
+
+function streamHandlers(nodeIdx, initialContent) {
+  const body = document.getElementById(`ai-body-${nodeIdx}`);
+  let content = initialContent || "";
+  let framePending = false;
+
+  const paint = () => {
+    if (!body) return;
+    const container = document.getElementById("messages");
+    // Only auto-scroll when the user is already near the bottom; otherwise
+    // streaming would yank the page while they read earlier messages.
+    const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
+    body.innerHTML = renderMarkdown(content);
+    body.classList.toggle("empty", !content);
+    if (atBottom) container.scrollTop = container.scrollHeight;
+  };
+
+  const schedulePaint = () => {
+    if (framePending) return;
+    framePending = true;
+    requestAnimationFrame(() => { framePending = false; paint(); });
+  };
+
+  return {
+    onReplay(text) {
+      content = text || "";
+      paint();
+    },
+    onContent(chunk) {
+      content += chunk;
+      schedulePaint();
+    },
+    onError(message) {
+      if (!body) return;
+      paint();
+      const wrap = document.getElementById(`msg-ai-${nodeIdx}`);
+      if (wrap) {
+        wrap.querySelector(".msg-label").insertAdjacentHTML("beforeend", '<span class="msg-status error">出错了</span>');
+        wrap.insertAdjacentHTML("beforeend", `<div class="msg-note">${esc(message)}<button class="msg-retry-btn" onclick="retryNode('${nodeIdx}')">重试</button></div>`);
+      }
+    },
+    onInterrupted() {
+      paint();
+      const wrap = document.getElementById(`msg-ai-${nodeIdx}`);
+      if (wrap) {
+        wrap.querySelector(".msg-label").insertAdjacentHTML("beforeend", '<span class="msg-status interrupted">已停止</span>');
+        wrap.insertAdjacentHTML("beforeend", `<div class="msg-note">生成被中断，已保留当前内容。<button class="msg-retry-btn" onclick="retryNode('${nodeIdx}')">重试</button></div>`);
+      }
+    },
+    onDone() {
+      streamingConnections.delete(nodeIdx);
+      paint();
+      const wrap = document.getElementById(`msg-ai-${nodeIdx}`);
+      if (wrap) {
+        const badge = wrap.querySelector(".streaming-indicator");
+        if (badge) badge.remove();
+      }
+      if (currentStreamNodeIdx === nodeIdx) {
+        currentStreamNodeIdx = null;
+        setSendingUI(false);
+      }
+    },
+  };
+}
+
+async function refreshAfterStream() {
+  if (!activeConvId) return;
+  try {
+    await Promise.all([loadTree(activeConvId), loadConversations()]);
+    renderSidebar();
+    // Re-render so the displayed path matches the server state (needed after branching).
+    renderMessages();
+  } catch {}
+}
+
+// --- Branching from markdown headings ---
+
+document.getElementById("messages").addEventListener("click", (e) => {
+  const heading = e.target.closest("h2.branch-heading");
+  if (!heading) return;
+  const body = heading.closest(".msg-body");
+  const nodeIdx = body?.dataset.nodeIdx;
+  if (!nodeIdx) return;
+  const text = heading.textContent.replace(/^▸\s*/, "").trim();
+  window._branch(nodeIdx, text);
+});
+
+window._branch = async function (nodeIdx, heading) {
+  if (!activeConvId) return;
+  const msg = prompt(`深入「${heading}」— 你想问什么？`);
+  if (!msg || !msg.trim()) return;
+  await sendMessage(msg, { parentIdx: nodeIdx });
 };
 
 // --- Send ---
 
-document.getElementById("send").onclick = sendMessage;
+document.getElementById("send").onclick = () => sendMessage();
 document.getElementById("input").addEventListener("keydown", (e) => {
-  // Don't submit during IME composition (e.g., Chinese input method)
   if (e.isComposing) return;
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
 });
-document.getElementById("input").addEventListener("input", function() {
+document.getElementById("input").addEventListener("input", function () {
   this.style.height = "auto";
   this.style.height = Math.min(this.scrollHeight, 120) + "px";
 });
 
-function removeLoadingPlaceholder() {
-  const loading = document.querySelector(".msg-loading");
-  if (loading) loading.remove();
+function setSendingUI(on) {
+  document.getElementById("send").disabled = on;
+  const stop = document.getElementById("btn-stop");
+  if (stop) stop.style.display = on ? "" : "none";
 }
 
-async function sendMessage() {
+async function sendMessage(textOverride, opts = {}) {
   if (sending) return;
   const input = document.getElementById("input");
-  const msg = input.value.trim();
+  const msg = (typeof textOverride === "string" ? textOverride : input.value).trim();
   if (!msg) return;
 
-  input.value = "";
-  input.style.height = "auto";
-  sending = true;
+  if (typeof textOverride !== "string") {
+    input.value = "";
+    input.style.height = "auto";
+  }
 
+  sending = true;
+  setSendingUI(true);
+
+  const convIdBefore = activeConvId;
+  const parentIdx = opts.parentIdx !== undefined ? opts.parentIdx : activeNodeIdx;
   const container = document.getElementById("messages");
-  const msgId = `msg-${Date.now()}`;
-  container.innerHTML += `<div class="msg msg-user"><div class="msg-content"><div class="msg-label">You</div><div class="msg-body">${esc(msg)}</div></div></div>
-    <div class="msg msg-assistant" id="${msgId}"><div class="msg-content"><div class="msg-label">AI</div><div class="msg-body"></div></div></div>`;
+  const tempId = `tmp-${Date.now()}`;
+
+  container.insertAdjacentHTML("beforeend", `
+    <div class="msg msg-user"><div class="msg-content"><div class="msg-label">You</div><div class="msg-body">${esc(msg)}</div></div></div>
+    <div class="msg msg-assistant" id="${tempId}"><div class="msg-content"><div class="msg-label">AI <span class="streaming-indicator">● streaming</span></div><div class="msg-body empty"></div></div></div>`);
   container.scrollTop = container.scrollHeight;
 
+  let nodeIdx = null;
   try {
-    let nodeIdx, prefixHex;
-    let fullContent = "";
-
-    if (!activeConvId) {
-      // New conversation: /conversation handles both user message and AI response
-      const result = await post("/conversation", { message: msg, model_id: selectedModelId || undefined });
-      activeConvId = result.conv_id;
-      nodeIdx = result.idx;
-      fullContent = result.assistant_content;
-    } else {
-      // Existing conversation: use streaming endpoint
-      const response = await fetch("/api/chat/send/stream", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          data: {
-            conv_id: activeConvId,
-            message: msg,
-            node_idx: activeNodeIdx || undefined,
-            model_id: selectedModelId || undefined,
-          },
-        }),
-      });
-
-      nodeIdx = response.headers.get("X-Node-Idx") || nodeIdx;
-      prefixHex = response.headers.get("X-Prefix-Hex") || "";
-
-      if (nodeIdx) {
-        activeNodeIdx = nodeIdx.toLowerCase();
-        localStorage.setItem(`focus_${activeConvId}`, activeNodeIdx);
-        navigateTo(`/conv/${activeConvId}/${activeNodeIdx}`);
-      }
-
-      const reader = response.body.getReader();
-
-      await parseSSEStream(reader, {
-        onReplay: (content) => {
-          fullContent = content;
-          const msgBody = document.querySelector(`#${msgId} .msg-body`);
-          if (msgBody) {
-            msgBody.innerHTML = renderMarkdown(fullContent, nodeIdx || "");
-            container.scrollTop = container.scrollHeight;
-          }
+    const res = await fetch(`${API}/send/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        data: {
+          conv_id: convIdBefore || undefined,
+          message: msg,
+          node_idx: parentIdx || undefined,
+          model_id: selectedModelId || undefined,
         },
-        onContent: (content) => {
-          fullContent += content;
-          const msgBody = document.querySelector(`#${msgId} .msg-body`);
-          if (msgBody) {
-            msgBody.innerHTML = renderMarkdown(fullContent, nodeIdx || "");
-            container.scrollTop = container.scrollHeight;
-          }
-        },
-        onError: (error) => {
-          const msgEl = document.getElementById(msgId);
-          if (msgEl) {
-            msgEl.classList.add("msg-error");
-            const msgBody = msgEl.querySelector(".msg-body");
-            if (msgBody) {
-              msgBody.innerHTML = `Error: ${esc(error)}<br><button class="msg-retry-btn" onclick="sendMessage()">Retry</button>`;
-            }
-          }
-        },
-      });
+      }),
+    });
+
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.em || `HTTP ${res.status}`);
     }
 
-    // Render final content for new conversations
-    if (!fullContent && nodeIdx) {
-      const msgBody = document.querySelector(`#${msgId} .msg-body`);
-      if (msgBody) {
-        msgBody.innerHTML = renderMarkdown(fullContent, nodeIdx || "");
+    const newConvId = res.headers.get("X-Conv-Id") || convIdBefore;
+    nodeIdx = (res.headers.get("X-Node-Idx") || "").toLowerCase() || null;
+
+    if (!convIdBefore && newConvId) {
+      activeConvId = newConvId;
+      localStorage.setItem("activeConv", activeConvId);
+    }
+    if (nodeIdx) {
+      activeNodeIdx = nodeIdx;
+      localStorage.setItem(`focus_${activeConvId}`, nodeIdx);
+      currentStreamNodeIdx = nodeIdx;
+      // Turn the optimistic bubbles into real node bubbles.
+      const temp = document.getElementById(tempId);
+      if (temp) {
+        temp.id = `msg-ai-${nodeIdx}`;
+        temp.querySelector(".msg-body").id = `ai-body-${nodeIdx}`;
+        temp.querySelector(".msg-body").dataset.nodeIdx = nodeIdx;
       }
+      const userBubble = temp?.previousElementSibling;
+      if (userBubble) userBubble.id = `msg-${nodeIdx}`;
+    }
+    updateUrl();
+    if (!convIdBefore) {
+      await Promise.all([loadTree(activeConvId), loadConversations()]);
+      renderSidebar();
     }
 
-    await loadConversations();
-    await loadTree(activeConvId);
-    renderSidebar();
-    renderMessages();
+    await consumeSSE(res, streamHandlers(nodeIdx, ""));
+
+    // Persisted state (status/usage) changed.
+    await refreshAfterStream();
   } catch (err) {
-    const msgEl = document.getElementById(msgId);
-    if (msgEl) {
-      msgEl.classList.add("msg-error");
-      const msgBody = msgEl.querySelector(".msg-body");
-      if (msgBody) {
-        msgBody.innerHTML = `Error: ${esc(err.message)}<br><button class="msg-retry-btn" onclick="sendMessage()">Retry</button>`;
-      }
+    const temp = document.getElementById(tempId) || (nodeIdx && document.getElementById(`msg-ai-${nodeIdx}`));
+    if (temp) {
+      temp.classList.add("msg-error");
+      const body = temp.querySelector(".msg-body");
+      if (body) body.innerHTML = `Error: ${esc(err.message)}`;
     }
   } finally {
     sending = false;
+    setSendingUI(false);
     input.focus();
   }
 }
 
-async function reconnectToStream(convId, nodeIdx) {
-  const result = await get(`/stream/result?conv_id=${convId}&node_idx=${nodeIdx}`);
-  if (result && result.status === "complete") {
-    return result.content;
+document.getElementById("btn-stop").onclick = async () => {
+  if (!activeConvId || !currentStreamNodeIdx) return;
+  try {
+    await post("/node/abort", { conv_id: activeConvId, node_idx: currentStreamNodeIdx });
+  } catch {}
+};
+
+window.copyMessage = async function (nodeIdx, btn) {
+  const node = treeNodes.find(n => n.idx.toLowerCase() === nodeIdx);
+  if (!node?.assistant_content) return;
+  try {
+    await navigator.clipboard.writeText(node.assistant_content);
+    if (btn) {
+      const old = btn.textContent;
+      btn.textContent = "已复制";
+      setTimeout(() => { btn.textContent = old; }, 1200);
+    }
+  } catch {
+    alert("复制失败，请手动选择文本");
+  }
+};
+
+window.deleteNode = async function (nodeIdx) {
+  if (!activeConvId) return;
+  if (!confirm("删除这条消息及其所有子分支？此操作不可恢复。")) return;
+  try {
+    await post("/node/delete", { conv_id: activeConvId, node_idx: nodeIdx });
+    await Promise.all([loadTree(activeConvId), loadConversations()]);
+    if (!treeNodes.length) {
+      await post("/conversation/delete", { conv_id: activeConvId });
+      activeConvId = null;
+      activeNodeIdx = null;
+      localStorage.removeItem("activeConv");
+      await loadConversations();
+      navigateTo("/");
+      renderSidebar();
+      renderMessages();
+      return;
+    }
+    if (!treeNodes.some(n => n.idx.toLowerCase() === (activeNodeIdx || "").toLowerCase())) {
+      activeNodeIdx = defaultFocus();
+    }
+    updateUrl();
+    renderSidebar();
+    renderMessages();
+    if (activeNodeIdx) localStorage.setItem(`focus_${activeConvId}`, activeNodeIdx);
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+// --- Search & keyboard navigation ---
+
+document.getElementById("conv-search").addEventListener("input", (e) => {
+  convFilter = e.target.value.trim();
+  renderSidebar();
+});
+
+document.addEventListener("keydown", (e) => {
+  if (!e.altKey || !activeConvId) return;
+  if (e.target.closest && e.target.closest("input, textarea, select")) return;
+  const idx = (activeNodeIdx || "").toLowerCase();
+  const node = treeNodes.find(n => n.idx.toLowerCase() === idx);
+  if (!node) return;
+
+  const parent = (node.prefix_idx || "").slice(-4).toLowerCase();
+  let target = null;
+
+  if (e.key === "ArrowLeft") {
+    target = parent || null;
+  } else if (e.key === "ArrowRight") {
+    const kids = nodeChildren(idx);
+    target = kids.length ? kids[kids.length - 1].idx.toLowerCase() : null;
+  } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+    const siblings = parent
+      ? treeNodes.filter(n => (n.prefix_idx || "").slice(-4).toLowerCase() === parent)
+      : treeNodes.filter(n => !n.prefix_idx);
+    const pos = siblings.findIndex(n => n.idx.toLowerCase() === idx);
+    const next = siblings[pos + (e.key === "ArrowUp" ? -1 : 1)];
+    target = next ? next.idx.toLowerCase() : null;
   }
 
-  const response = await fetch(`/api/chat/send/stream?conv_id=${convId}&node_idx=${nodeIdx}`, {
-    method: "GET",
-  });
+  if (target) {
+    e.preventDefault();
+    focusNode(target);
+  }
+});
 
-  if (!response.ok) return null;
-
-  const reader = response.body.getReader();
-  let content = "";
-
-  await parseSSEStream(reader, {
-    onReplay: (c) => { content = c; },
-    onContent: (c) => { content += c; },
-  });
-
-  return content;
-}
+window.exportConv = async function (convId, nodeIdx) {
+  const params = new URLSearchParams({ conv_id: convId });
+  if (nodeIdx) params.set("node_idx", nodeIdx);
+  try {
+    const res = await fetch(`${API}/export?${params.toString()}`);
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.em || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    let filename = "conversation.md";
+    const disposition = res.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename\*=UTF-8''([^;]+)/);
+    if (match) filename = decodeURIComponent(match[1]);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    alert(err.message);
+  }
+};
 
 // --- Sidebar toggle ---
 
 const isMobile = () => window.innerWidth <= 768;
 
+function closeSidebar() {
+  document.getElementById("sidebar").classList.remove("visible");
+  document.getElementById("sidebar-overlay").classList.remove("visible");
+}
+
 function setupMobileUI() {
   const mobileBtn = document.getElementById("btn-mobile-menu");
-  if (isMobile()) {
-    mobileBtn.style.display = "";
-    document.getElementById("sidebar").classList.remove("visible");
-  } else {
-    mobileBtn.style.display = "none";
-    document.getElementById("sidebar").classList.remove("visible");
-    document.getElementById("sidebar-overlay").classList.remove("visible");
-  }
+  mobileBtn.style.display = isMobile() ? "" : "none";
+  closeSidebar();
 }
 
 document.getElementById("btn-mobile-menu").onclick = () => {
@@ -692,18 +900,8 @@ document.getElementById("btn-mobile-menu").onclick = () => {
   document.getElementById("sidebar-overlay").classList.add("visible");
 };
 
-document.getElementById("sidebar-overlay").onclick = () => {
-  document.getElementById("sidebar").classList.remove("visible");
-  document.getElementById("sidebar-overlay").classList.remove("visible");
-};
-
-document.getElementById("btn-toggle-sidebar").onclick = () => {
-  if (isMobile()) {
-    document.getElementById("sidebar").classList.remove("visible");
-    document.getElementById("sidebar-overlay").classList.remove("visible");
-  }
-};
-
+document.getElementById("sidebar-overlay").onclick = closeSidebar;
+document.getElementById("btn-toggle-sidebar").onclick = closeSidebar;
 window.addEventListener("resize", setupMobileUI);
 
 // --- New Chat ---
@@ -712,10 +910,22 @@ document.getElementById("btn-new-chat").onclick = () => {
   activeConvId = null;
   activeNodeIdx = null;
   treeNodes = [];
+  conversation = null;
+  localStorage.removeItem("activeConv");
   navigateTo("/");
   renderSidebar();
   renderMessages();
 };
+
+function relativeTime(seconds) {
+  if (!seconds) return "";
+  const diff = Date.now() / 1000 - seconds;
+  if (diff < 60) return "刚刚";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  if (diff < 7 * 86400) return `${Math.floor(diff / 86400)}d`;
+  return new Date(seconds * 1000).toLocaleDateString();
+}
 
 function esc(s) {
   const d = document.createElement("div");
@@ -723,47 +933,65 @@ function esc(s) {
   return d.innerHTML;
 }
 
-function parseSSEStream(reader, { onContent, onReplay, onDone, onError }) {
+function renderMarkdown(text) {
+  let html;
+  if (typeof marked !== "undefined") {
+    html = marked.parse(text);
+  } else {
+    html = `<pre style="white-space:pre-wrap">${esc(text)}</pre>`;
+  }
+  if (window.DOMPurify) html = window.DOMPurify.sanitize(html);
+  // Mark ## sections as branch entry points without injecting inline JS.
+  return html.replace(/<h2>/g, '<h2 class="branch-heading">');
+}
+
+function parseSSEStream(reader, { onContent, onReplay, onError, onInterrupted, onDone }) {
   return new Promise(async (resolve) => {
     const decoder = new TextDecoder();
     let buffer = "";
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+    const dispatch = (line) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) return false;
+      const data = trimmed.slice(5).trim();
+      if (data === "[DONE]") { onDone?.(); resolve(); return true; }
+      try {
+        const parsed = JSON.parse(data);
+        if (typeof parsed.replay === "string") onReplay?.(parsed.replay);
+        if (typeof parsed.content === "string") onContent?.(parsed.content);
+        if (parsed.error) onError?.(parsed.error);
+        if (parsed.interrupted) onInterrupted?.();
+      } catch {}
+      return false;
+    };
 
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith("data: ")) continue;
-        const data = trimmed.slice(6);
-        if (data === "[DONE]") { onDone?.(); resolve(); return; }
-
-        try {
-          const parsed = JSON.parse(data);
-          if (parsed.replay) onReplay?.(parsed.replay);
-          if (parsed.content) onContent?.(parsed.content);
-          if (parsed.error) onError?.(parsed.error);
-        } catch {}
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const line of lines) if (dispatch(line)) return;
       }
-    }
-
-    if (buffer.trim().startsWith("data: ")) {
-      const data = buffer.trim().slice(6);
-      if (data !== "[DONE]") {
-        try {
-          const parsed = JSON.parse(data);
-          if (parsed.replay) onReplay?.(parsed.replay);
-          if (parsed.content) onContent?.(parsed.content);
-          if (parsed.error) onError?.(parsed.error);
-        } catch {}
-      }
+      buffer += decoder.decode();
+      if (buffer) dispatch(buffer);
+    } catch (err) {
+      onError?.(err.message || String(err));
     }
     resolve();
   });
+}
+
+async function consumeSSE(response, handlers) {
+  const type = response.headers.get("Content-Type") || "";
+  if (!type.includes("text/event-stream") || !response.body) {
+    const json = await response.json().catch(() => ({}));
+    if (json.em) handlers.onError?.(json.em);
+    handlers.onDone?.();
+    return;
+  }
+  await parseSSEStream(response.body.getReader(), handlers);
 }
 
 // --- Init ---
@@ -778,22 +1006,22 @@ async function init() {
     activeConvId = route.convId;
     localStorage.setItem("activeConv", activeConvId);
     await loadTree(activeConvId);
-    activeNodeIdx = route.nodeIdx;
-    if (!activeNodeIdx) {
-      const withContent = treeNodes.filter(n => n.user_content);
-      if (withContent.length) activeNodeIdx = withContent[withContent.length - 1].idx.toLowerCase();
-    }
+    activeNodeIdx = route.nodeIdx || defaultFocus();
     if (activeNodeIdx) localStorage.setItem(`focus_${activeConvId}`, activeNodeIdx);
   } else {
     const saved = localStorage.getItem("activeConv");
-    if (saved) {
+    if (saved && conversations.some(c => c.id === saved)) {
       activeConvId = saved;
-      await loadTree(saved);
-      const withContent = treeNodes.filter(n => n.user_content);
-      activeNodeIdx = withContent.length ? withContent[withContent.length - 1].idx.toLowerCase() : null;
-      if (activeNodeIdx) {
-        localStorage.setItem(`focus_${saved}`, activeNodeIdx);
-        navigateTo(`/conv/${saved}/${activeNodeIdx}`);
+      try {
+        await loadTree(saved);
+        activeNodeIdx = defaultFocus();
+        if (activeNodeIdx) {
+          localStorage.setItem(`focus_${saved}`, activeNodeIdx);
+          updateUrl();
+        }
+      } catch {
+        activeConvId = null;
+        localStorage.removeItem("activeConv");
       }
     }
   }
