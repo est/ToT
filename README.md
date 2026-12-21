@@ -69,13 +69,14 @@ npm run test:e2e         # Playwright + 系统 Edge 跑真实前端
 ```
 
 集成测试覆盖并发发送（2 / 20 条）、多用户与 provider 隔离、断线重连、停止、重试、上游失败、节点/会话删除、导出。
-浏览器 E2E 覆盖流式渲染、点击标题开分支、同层/子分支切换、路径树导航、快捷键、深色模式、刷新恢复、导出、重命名、搜索、设置页、删除。
+浏览器 E2E 覆盖流式渲染、点击标题开分支、同层/子分支切换、路径树导航、快捷键、深色模式、全文搜索、刷新恢复、导出、重命名、设置页、删除。
 
 ## 界面
 
 - **三栏**：左侧会话与搜索，中间 focus 路径流，右侧当前会话的路径树（≥1280px）。窄屏时路径树进入左栏「会话 / 路径」tab，再窄则左栏变抽屉。
 - **路径树**：缩进 + 状态圆点 + focus 高亮，可折叠、可用方向键导航；虚线节点是还没走的 `##` 标题。
 - **分支导航**：每条回答底部有子分支 chips、同层 `X/N` 上下切换、未探索标题；点 `##` 标题即可开新分支。
+- **搜索**：侧栏搜索框同时过滤会话标题和消息内容，消息结果带匹配片段，点击直接跳到树上对应节点。
 - **Composer**：模型选择、停止/发送合在输入框内；支持 Enter 发送、Shift+Enter 换行、IME。
 - **主题**：浅色/深色/跟随系统（右上角 `⋯` 或设置页），选择保存在浏览器。
 - **设置**：`/settings` 统一管理供应商与模型、外观、账户；`/providers.html` 仍可直接访问。
@@ -107,6 +108,7 @@ Browser ──SSE──> Worker (Hono) ──> ChatSessionDO (per conv) ──> 
 | `POST /api/chat/node/abort` | 停止生成（保留已生成内容） |
 | `POST /api/chat/node/delete` | 删除节点及其子树 |
 | `GET /api/chat/list` | 当前用户的会话列表 |
+| `GET /api/chat/search` | 全文搜索当前用户的 user/assistant 内容，返回匹配片段 |
 | `GET /api/chat/tree` | 会话 + 全部节点（含 hex idx / prefix） |
 | `GET /api/chat/export` | 导出当前 focus 路径为 Markdown（`format=json` 导出全树） |
 | `POST /api/chat/conversation/rename` / `delete` | 会话管理 |
@@ -143,6 +145,7 @@ Browser ──SSE──> Worker (Hono) ──> ChatSessionDO (per conv) ──> 
 | [027](docs/ADR/027.chat.context-budget.md) | 上下文预算与截断 |
 | [028](docs/ADR/028.dev.mock-llm-and-integration-tests.md) | mock LLM 与测试策略 |
 | [029](docs/ADR/029.ui.shell-and-navigation.md) | 界面：三栏壳、路径树、分支导航、主题 |
+| [030](docs/ADR/030.chat.full-text-search.md) | 全文搜索：LIKE + 匹配片段，暂不引入 FTS5 |
 
 ## 技术栈
 

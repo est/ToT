@@ -224,7 +224,7 @@ async function main() {
   const anon = new Client("anon");
 
   // ------------------------------------------------------------ auth guards
-  for (const path of ["/api/chat/list", "/api/provider/list", "/api/chat/models", "/api/chat/tree?conv_id=x"]) {
+  for (const path of ["/api/chat/list", "/api/chat/search?q=x", "/api/provider/list", "/api/chat/models", "/api/chat/tree?conv_id=x"]) {
     const { status: st } = await anon.json(path);
     assertEq(st, 401, `unauthenticated GET ${path} -> 401`);
   }
@@ -401,6 +401,32 @@ async function main() {
   assertEq(bobStatus.status, 404, "other user cannot read node status");
   const bobList = (await bob.json("/api/chat/list")).body.data;
   assert(!bobList.some(c => c.id === first.convId), "conversation not in other user's list");
+
+  // ------------------------------------------------------- full-text search
+  info("full-text search");
+  const assistantHit = await alice.json(`/api/chat/search?q=${encodeURIComponent("mock-beta")}`);
+  assertEq(assistantHit.status, 200, "search -> 200");
+  assert((assistantHit.body.data.results || []).length > 0, "search finds assistant content");
+  assertEq(assistantHit.body.data.results[0].field, "assistant", "assistant matches are labelled");
+  assert(/mock-beta/.test(assistantHit.body.data.results[0].snippet || ""), "snippet contains the match", assistantHit.body.data.results[0].snippet);
+
+  const userHit = await alice.json(`/api/chat/search?q=${encodeURIComponent("Hello Alpha")}`);
+  const exact = (userHit.body.data.results || []).find(r => r.conv_id === first.convId && r.node_idx === "0001");
+  assert(!!exact, "search finds the user message");
+  assertEq(exact.field, "user", "user matches are labelled");
+  assertEq(exact.conv_title, "Hello Alpha", "results carry the conversation title");
+
+  const bobHit = await bob.json(`/api/chat/search?q=${encodeURIComponent("Hello Alpha")}`);
+  assert(!(bobHit.body.data.results || []).some(r => r.conv_id === first.convId), "search is scoped to the owner");
+
+  const missing = await alice.json(`/api/chat/search?q=${encodeURIComponent("needle-not-present-xyz")}`);
+  assertEq((missing.body.data.results || []).length, 0, "search returns nothing for a missing term");
+
+  const wildcard = await alice.json(`/api/chat/search?q=${encodeURIComponent("%")}`);
+  assertEq((wildcard.body.data.results || []).length, 0, "LIKE wildcards are escaped");
+
+  const empty = await alice.json("/api/chat/search?q=");
+  assertEq((empty.body.data.results || []).length, 0, "empty query returns no results");
 
   // -------------------------------------------------------------- reconnect
   info("reconnect to an in-flight node (SSE subscription)");

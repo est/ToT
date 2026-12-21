@@ -236,6 +236,20 @@ async function main() {
   await page.waitForFunction(() => /\/0002$/.test(location.pathname));
   pass("outline keyboard navigation focuses a child node");
 
+  // ---------------------------------------------------------------- search
+  info("full-text search");
+  await page.fill("#conv-search", "Second angle");
+  await page.waitForSelector(".search-result");
+  assert((await page.locator(".search-result").first().innerText()).includes("Second angle"),
+    "search result snippet contains the match");
+  await page.locator(".search-result").first().click();
+  await page.waitForFunction(() => /\/0003$/.test(location.pathname));
+  pass("search result jumps to the matching node");
+  await page.fill("#conv-search", "");
+  await page.waitForFunction(() => document.querySelectorAll(".search-result").length === 0);
+  await page.evaluate(() => window.focusNode("0002"));
+  await page.waitForFunction(() => /\/0002$/.test(location.pathname));
+
   // ---------------------------------------------------------------- export
   info("export the focus path as markdown");
   const downloadPromise = page.waitForEvent("download");
@@ -303,8 +317,10 @@ async function main() {
   await page.fill("#conv-search", "Renamed");
   assert(await page.locator(".tree-item").count() === 1, "search filters conversations");
   await page.fill("#conv-search", "no-such-conversation");
-  assert(await page.locator(".tree-empty").innerText() === "没有匹配的会话", "search shows an empty state");
+  await page.waitForFunction(() => /没有匹配/.test(document.querySelector(".tree-empty")?.textContent || ""));
+  pass("search shows an empty state");
   await page.fill("#conv-search", "");
+  await page.waitForFunction(() => document.querySelectorAll(".tree-item").length === 1);
   pass("clearing search restores the list");
 
   // ---------------------------------------------------------------- delete

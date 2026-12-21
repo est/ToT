@@ -11,6 +11,11 @@ const state = {
   models: [],
   selectedModelId: localStorage.getItem("selectedModel") || "",
   convFilter: "",
+  searchResults: [],
+  searchLimited: false,
+  searching: false,
+  searchSeq: 0,
+  searchTimer: null,
   sending: false,
   currentStreamNodeIdx: null,
   expandedPath: false,
@@ -459,34 +464,115 @@ function defaultFocus() {
 
 /* ---------------------------------------------------------- conversations */
 
+function convRow(c) {
+  const active = c.id === state.activeConvId ? " active" : "";
+  const label = c.title || c.preview || "未命名";
+  return `<div class="tree-item${active}" role="button" tabindex="0" data-conv="${c.id}" title="${esc(label)}">
+    <span class="tree-item-label">${esc(label)}</span>
+    <span class="tree-item-time">${relativeTime(c.updated_at)}</span>
+    <span class="conv-actions">
+      <button class="icon-btn" data-rename="${c.id}" title="重命名" aria-label="重命名">${icon("pencil", "icon-sm")}</button>
+      <button class="icon-btn danger" data-delete-conv="${c.id}" title="删除" aria-label="删除">${icon("trash", "icon-sm")}</button>
+    </span>
+  </div>`;
+}
+
+function highlightMatch(text, query) {
+  const safe = esc(text);
+  if (!query) return safe;
+  let needle;
+  try {
+    needle = esc(query).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return safe.replace(new RegExp(`(${needle})`, "gi"), "<mark>$1</mark>");
+  } catch {
+    return safe;
+  }
+}
+
+function searchRow(r) {
+  const idx = (r.node_idx || "").toLowerCase();
+  const field = r.field === "user" ? "你" : "AI";
+  const title = (r.node_title || "").slice(0, 50);
+  return `<button class="search-result" data-hit-conv="${esc(r.conv_id)}" data-hit-node="${esc(idx)}" title="${esc(r.snippet || "")}">
+    <span class="sr-top">
+      <span class="sr-conv">${esc(r.conv_title || "未命名")}</span>
+      <span class="sr-time">${relativeTime(r.created_at)}</span>
+    </span>
+    <span class="sr-snippet">${highlightMatch(r.snippet || "", state.convFilter)}</span>
+    <span class="sr-meta">${field}${title ? " · " + esc(title) : ""}</span>
+  </button>`;
+}
+
 function renderConvList() {
   const list = $("#conv-list");
-  if (!state.conversations.length) {
-    list.innerHTML = `<div class="tree-empty">还没有会话</div>`;
-    return;
-  }
   const q = state.convFilter.toLowerCase();
   const filtered = state.conversations.filter((c) => {
     if (!q) return true;
     return `${c.title || ""} ${c.preview || ""}`.toLowerCase().includes(q);
   });
-  if (!filtered.length) {
-    list.innerHTML = `<div class="tree-empty">没有匹配的会话</div>`;
+
+  let html = filtered.map(convRow).join("");
+
+  if (q) {
+    const count = state.searchResults.length;
+    const meta = state.searching ? "搜索中…" : count ? `${count}${state.searchLimited ? "+" : ""}` : "";
+    html += `<div class="search-section"><span>消息</span><span class="count">${meta}</span></div>`;
+    if (!state.searching) {
+      if (count) html += state.searchResults.map(searchRow).join("");
+      else if (!filtered.length) html += `<div class="tree-empty">没有匹配的会话或消息</div>`;
+      else html += `<div class="search-empty">消息中没有匹配</div>`;
+    }
+  } else if (!filtered.length) {
+    html = `<div class="tree-empty">${state.conversations.length ? "没有匹配的会话" : "还没有会话"}</div>`;
+  }
+
+  list.innerHTML = html;
+}
+
+function scheduleSearch() {
+  clearTimeout(state.searchTimer);
+  state.searchSeq += 1;
+  const seq = state.searchSeq;
+  const q = state.convFilter;
+
+  if (!q) {
+    state.searching = false;
+    state.searchResults = [];
+    state.searchLimited = false;
+    renderConvList();
     return;
   }
 
-  list.innerHTML = filtered.map((c) => {
-    const active = c.id === state.activeConvId ? " active" : "";
-    const label = c.title || c.preview || "未命名";
-    return `<div class="tree-item${active}" role="button" tabindex="0" data-conv="${c.id}" title="${esc(label)}">
-      <span class="tree-item-label">${esc(label)}</span>
-      <span class="tree-item-time">${relativeTime(c.updated_at)}</span>
-      <span class="conv-actions">
-        <button class="icon-btn" data-rename="${c.id}" title="重命名" aria-label="重命名">${icon("pencil", "icon-sm")}</button>
-        <button class="icon-btn danger" data-delete-conv="${c.id}" title="删除" aria-label="删除">${icon("trash", "icon-sm")}</button>
-      </span>
-    </div>`;
-  }).join("");
+  state.searching = true;
+  renderConvList();
+
+  state.searchTimer = setTimeout(async () => {
+    try {
+      const data = await apiGet(`/search?q=${encodeURIComponent(q)}`);
+      if (seq !== state.searchSeq) return;
+      state.searchResults = data?.results || [];
+      state.searchLimited = Boolean(data?.limited);
+    } catch {
+      if (seq !== state.searchSeq) return;
+      state.searchResults = [];
+      state.searchLimited = false;
+    } finally {
+      if (seq === state.searchSeq) {
+        state.searching = false;
+        renderConvList();
+      }
+    }
+  }, 250);
+}
+
+function flashNode(idx) {
+  requestAnimationFrame(() => {
+    const el = document.getElementById(`msg-${idx}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.add("highlight-flash");
+    setTimeout(() => el.classList.remove("highlight-flash"), 1200);
+  });
 }
 
 async function openConv(convId, nodeIdx, push = true) {
@@ -1509,9 +1595,25 @@ for (const tab of $$(".tab")) {
 $("#conv-search").addEventListener("input", (e) => {
   state.convFilter = e.target.value.trim();
   renderConvList();
+  scheduleSearch();
 });
 
-$("#conv-list").addEventListener("click", (e) => {
+$("#conv-search").addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  e.target.value = "";
+  state.convFilter = "";
+  scheduleSearch();
+});
+
+$("#conv-list").addEventListener("click", async (e) => {
+  const hit = e.target.closest("[data-hit-conv]");
+  if (hit) {
+    const convId = hit.dataset.hitConv;
+    const nodeIdx = (hit.dataset.hitNode || "").toLowerCase();
+    await openConv(convId, nodeIdx, true);
+    flashNode(nodeIdx);
+    return;
+  }
   const rename = e.target.closest("[data-rename]");
   if (rename) { e.stopPropagation(); renameConv(rename.dataset.rename); return; }
   const del = e.target.closest("[data-delete-conv]");

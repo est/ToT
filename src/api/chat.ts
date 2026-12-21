@@ -7,6 +7,7 @@ import {
   getOwnedConversation,
   setConversationTitle,
 } from "../lib/db";
+import { buildSnippet, escapeLike } from "../lib/search";
 
 interface ChatBody {
   conv_id?: string;
@@ -204,6 +205,55 @@ export function createChatRoutes() {
   });
 
   // ----------------------------------------------------------------- queries
+
+  /**
+   * Full-text search over the current user's message content. Conversation
+   * titles are filtered client-side because /list already returns them all.
+   * LIKE keeps this dependency-free; see ADR-030 for the FTS5 path.
+   */
+  api.get("/search", async (c) => {
+    const q = (c.req.query("q") || "").trim();
+    if (!q) return c.json({ data: { query: "", results: [], limited: false }, em: "" });
+    if (q.length > 100) return c.json({ data: null, em: "query too long (max 100)" }, 400);
+
+    const like = `%${escapeLike(q)}%`;
+    const rows = await c.env.DB.prepare(
+      `SELECT n.conv_id,
+              hex(n.idx) AS node_idx,
+              hex(n.prefix_idx) AS prefix_idx,
+              n.title AS node_title,
+              n.user_content,
+              n.assistant_content,
+              n.created_at,
+              c.title AS conv_title,
+              c.updated_at
+         FROM chat_nodes n
+         JOIN conversations c ON c.id = n.conv_id
+        WHERE c.user_id = ?
+          AND (n.user_content LIKE ? ESCAPE '!' OR n.assistant_content LIKE ? ESCAPE '!')
+        ORDER BY n.created_at DESC
+        LIMIT 41`
+    ).bind(c.get("user")!.id, like, like).all<any>();
+
+    const rowsAll = rows.results || [];
+    const limited = rowsAll.length > 40;
+    const results = rowsAll.slice(0, 40).map((row) => {
+      const { field, snippet } = buildSnippet(row.user_content, row.assistant_content, q);
+      return {
+        conv_id: row.conv_id,
+        conv_title: row.conv_title || "",
+        node_idx: row.node_idx,
+        prefix_idx: row.prefix_idx || "",
+        node_title: row.node_title || "",
+        field,
+        snippet,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+      };
+    });
+
+    return c.json({ data: { query: q, results, limited }, em: "" });
+  });
 
   api.get("/list", async (c) => {
     const user = c.get("user")!;
