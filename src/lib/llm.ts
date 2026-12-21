@@ -1,63 +1,16 @@
-import { Env, AiModel } from "./types";
+import { AiModel } from "./types";
 
-export interface LLMMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
-}
-
-export interface LLMResponse {
-  content: string;
-  model_id: string;
-}
-
-export async function callLLM(env: Env, messages: LLMMessage[], modelId?: string): Promise<LLMResponse> {
-  let model: AiModel | null = null;
-
-  if (modelId) {
-    model = await env.DB.prepare(
-      "SELECT * FROM ai_models WHERE model_id = ? LIMIT 1"
-    ).bind(modelId).first<AiModel>();
-  }
-
-  if (!model) {
-    model = await env.DB.prepare(
-      "SELECT * FROM ai_models WHERE is_default = 1 LIMIT 1"
-    ).first<AiModel>();
-  }
-
-  if (!model) {
-    model = await env.DB.prepare(
-      "SELECT * FROM ai_models LIMIT 1"
-    ).first<AiModel>();
-  }
-
-  if (!model) throw new Error("No model configured. Add one in /providers.html");
-
-  const apiKey = model.api_key;
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-
-  const url = `${model.base_url}${model.endpoint}/chat/completions`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      model: model.model_id,
-      messages,
-      stream: false,
-    }),
-  });
-
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`LLM error ${res.status}: ${body}`);
-  }
-
-  const data = (await res.json()) as any;
-  return { content: data.choices[0].message.content, model_id: model.model_id };
+/**
+ * Compose the chat completions URL. `endpoint` may be a base path like `/v1`,
+ * a full path like `/v1/chat/completions`, or empty. Never double-append.
+ */
+export function chatUrl(model: Pick<AiModel, "base_url" | "endpoint">): string {
+  const base = model.base_url.replace(/\/+$/, "");
+  let endpoint = (model.endpoint || "").trim().replace(/\/+$/, "");
+  if (!endpoint) endpoint = "/v1/chat/completions";
+  if (!endpoint.startsWith("/")) endpoint = `/${endpoint}`;
+  if (/\/completions$/.test(endpoint)) return `${base}${endpoint}`;
+  return `${base}${endpoint}/chat/completions`;
 }
 
 export function buildSystemPrompt(): string {

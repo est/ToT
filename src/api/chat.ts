@@ -1,301 +1,327 @@
 import { Hono } from "hono";
-import { Env, User, ChatNode, now, uuid, blobToHex, hexToBytes, LLMMessage } from "../lib/types";
-import { callLLM, buildSystemPrompt } from "../lib/llm";
-import { getNextIdx, buildContext, parseHeadings } from "../lib/context";
+import { Env, User, hexToBytes } from "../lib/types";
+import { requireUser } from "../middleware/auth";
+import {
+  createConversation,
+  deleteConversation,
+  getOwnedConversation,
+  setConversationTitle,
+} from "../lib/db";
 
-interface ChatSessionDOStub {
-  chat(
-    messages: LLMMessage[],
-    modelId: string | undefined,
-    convId: string,
-    nodeIdx: Uint8Array,
-    userMessage: { user_content: string; prefix_idx: Uint8Array; title: string; user_id: number | null }
-  ): Promise<Response>;
+interface ChatBody {
+  conv_id?: string;
+  message?: string;
+  node_idx?: string;
+  model_id?: string;
+  title?: string;
 }
+
+const MAX_MESSAGE_CHARS = 32_000;
+const HEX_IDX = /^[0-9a-f]{4}$/i;
 
 export function createChatRoutes() {
   const api = new Hono<{ Bindings: Env; Variables: { user?: User } }>();
 
-  api.post("/conversation", async (c) => {
-    const user = c.get("user");
-    const body = await c.req.json<{ data?: { message: string; model_id?: string } }>();
-    const msg = body.data?.message;
-    if (!msg) return c.json({ data: null, em: "message required" });
+  api.use("*", requireUser);
 
-    const convId = uuid();
-    const { bytes: idxBytes, hex: idxHex } = await getNextIdx(c.env, convId);
-    const ts = now();
+  const stub = (c: any, convId: string) => {
+    const id = c.env.CHAT_SESSION_DO.idFromName(convId);
+    return c.env.CHAT_SESSION_DO.get(id) as any;
+  };
 
-    const llmMessages = [
-      { role: "system" as const, content: buildSystemPrompt() },
-      { role: "user" as const, content: msg },
-    ];
+  async function callDO(c: any, convId: string, path: string, init?: RequestInit) {
+    return await stub(c, convId).fetch(new Request(`https://chat-do${path}`, init));
+  }
 
-    let assistantContent = "";
-    let usedModel = body.data?.model_id || "";
-    try {
-      const result = await callLLM(c.env, llmMessages, body.data?.model_id);
-      assistantContent = result.content;
-      usedModel = result.model_id;
-    } catch (err: any) {
-      assistantContent = `Error: ${err.message}`;
+  /** Validate payload and resolve the target conversation owned by the current user. */
+  async function prepare(c: any, d: ChatBody, create: boolean) {
+    const user = c.get("user") as User;
+    const message = (d.message || "").trim();
+    if (!message) return { error: c.json({ data: null, em: "message required" }, 400) };
+    if (message.length > MAX_MESSAGE_CHARS) {
+      return { error: c.json({ data: null, em: `message too long (max ${MAX_MESSAGE_CHARS})` }, 400) };
+    }
+    if (d.node_idx && !HEX_IDX.test(d.node_idx)) {
+      return { error: c.json({ data: null, em: "invalid node_idx" }, 400) };
     }
 
-    const headings = parseHeadings(assistantContent);
-    const title = msg.slice(0, 50);
+    let convId = d.conv_id;
+    if (!convId) {
+      if (!create) return { error: c.json({ data: null, em: "conv_id required" }, 400) };
+      const conv = await createConversation(c.env, user.id, message, d.model_id);
+      convId = conv.id;
+    } else {
+      const conv = await getOwnedConversation(c.env, convId, user.id);
+      if (!conv) return { error: c.json({ data: null, em: "conversation not found" }, 404) };
+      if (d.node_idx) {
+        const parent = await c.env.DB.prepare(
+          "SELECT hex(idx) AS idx FROM chat_nodes WHERE conv_id = ? AND idx = ?"
+        ).bind(convId, hexToBytes(d.node_idx)).first();
+        if (!parent) return { error: c.json({ data: null, em: "parent node not found" }, 400) };
+      }
+    }
+    return { user, convId, message };
+  }
 
-    await c.env.DB.prepare(
-      `INSERT INTO chat_nodes (conv_id, idx, title, prefix_idx, user_id, user_content, assistant_content, meta, created_at)
-       VALUES (?, ?, ?, X'', ?, ?, ?, ?, ?)`
-    ).bind(convId, idxBytes, title, user?.id ?? null, msg, assistantContent, JSON.stringify({ model_id: usedModel }), ts).run();
+  function forward(res: Response, convId: string): Response {
+    const headers = new Headers();
+    for (const key of ["Content-Type", "Cache-Control", "X-Node-Idx", "X-Prefix-Hex"]) {
+      const value = res.headers.get(key);
+      if (value) headers.set(key, value);
+    }
+    headers.set("X-Conv-Id", convId);
+    if (!headers.has("Cache-Control")) headers.set("Cache-Control", "no-cache");
+    // Keep SSE connections from being buffered by proxies.
+    headers.set("X-Accel-Buffering", "no");
+    return new Response(res.body, { status: res.status, headers });
+  }
 
-    return c.json({ data: { conv_id: convId, idx: idxHex, title, user_content: msg, assistant_content: assistantContent, headings, model_id: usedModel }, em: "" });
+  // ---------------------------------------------------------------- commands
+
+  api.post("/send", async (c) => {
+    const body = await c.req.json<{ data: ChatBody }>();
+    const d = body.data || {};
+    const prep = await prepare(c, d, true);
+    if ("error" in prep) return prep.error;
+
+    const res = await callDO(c, prep.convId!, "/send", {
+      method: "POST",
+      body: JSON.stringify({
+        convId: prep.convId,
+        userId: prep.user!.id,
+        message: prep.message,
+        parentIdx: d.node_idx || null,
+        modelId: d.model_id,
+        stream: false,
+      }),
+    });
+    return forward(res, prep.convId!);
   });
 
+  api.post("/send/stream", async (c) => {
+    const body = await c.req.json<{ data: ChatBody }>();
+    const d = body.data || {};
+    const prep = await prepare(c, d, true);
+    if ("error" in prep) return prep.error;
+
+    const res = await callDO(c, prep.convId!, "/send", {
+      method: "POST",
+      body: JSON.stringify({
+        convId: prep.convId,
+        userId: prep.user!.id,
+        message: prep.message,
+        parentIdx: d.node_idx || null,
+        modelId: d.model_id,
+        stream: true,
+      }),
+      headers: { "Content-Type": "application/json" },
+    });
+    return forward(res, prep.convId!);
+  });
+
+  /** Regenerate the assistant answer of an existing node (keeps the user message). */
+  api.post("/node/retry", async (c) => {
+    const body = await c.req.json<{ data: ChatBody }>();
+    const d = body.data || {};
+    const conv = d.conv_id
+      ? await getOwnedConversation(c.env, d.conv_id, c.get("user")!.id)
+      : null;
+    if (!conv) return c.json({ data: null, em: "conversation not found" }, 404);
+    if (!d.node_idx || !HEX_IDX.test(d.node_idx)) {
+      return c.json({ data: null, em: "node_idx required" }, 400);
+    }
+
+    const res = await callDO(c, conv.id, "/retry", {
+      method: "POST",
+      body: JSON.stringify({
+        convId: conv.id,
+        userId: c.get("user")!.id,
+        nodeIdx: d.node_idx,
+        modelId: d.model_id,
+        stream: true,
+      }),
+      headers: { "Content-Type": "application/json" },
+    });
+    return forward(res, conv.id);
+  });
+
+  /** Subscribe to a node's stream (reconnect) or replay a finished answer. */
+  api.get("/node/stream", async (c) => {
+    const convId = c.req.query("conv_id") || "";
+    const nodeIdx = c.req.query("node_idx") || "";
+    const conv = convId ? await getOwnedConversation(c.env, convId, c.get("user")!.id) : null;
+    if (!conv) return c.json({ data: null, em: "conversation not found" }, 404);
+    if (!HEX_IDX.test(nodeIdx)) return c.json({ data: null, em: "invalid node_idx" }, 400);
+
+    const res = await callDO(c, convId, `/subscribe?convId=${convId}&nodeIdx=${nodeIdx}`);
+    return forward(res, convId);
+  });
+
+  api.get("/node/status", async (c) => {
+    const convId = c.req.query("conv_id") || "";
+    const nodeIdx = c.req.query("node_idx") || "";
+    const conv = convId ? await getOwnedConversation(c.env, convId, c.get("user")!.id) : null;
+    if (!conv) return c.json({ data: null, em: "conversation not found" }, 404);
+    if (!HEX_IDX.test(nodeIdx)) return c.json({ data: null, em: "invalid node_idx" }, 400);
+
+    const res = await callDO(c, convId, `/status?convId=${convId}&nodeIdx=${nodeIdx}`);
+    return new Response(res.body, { status: res.status, headers: { "Content-Type": "application/json" } });
+  });
+
+  api.post("/node/abort", async (c) => {
+    const body = await c.req.json<{ data: ChatBody }>();
+    const d = body.data || {};
+    const conv = d.conv_id
+      ? await getOwnedConversation(c.env, d.conv_id, c.get("user")!.id)
+      : null;
+    if (!conv) return c.json({ data: null, em: "conversation not found" }, 404);
+    if (!d.node_idx || !HEX_IDX.test(d.node_idx)) return c.json({ data: null, em: "node_idx required" }, 400);
+
+    const res = await callDO(c, conv.id, `/abort?convId=${conv.id}&nodeIdx=${d.node_idx}`);
+    return new Response(res.body, { status: res.status, headers: { "Content-Type": "application/json" } });
+  });
+
+  api.post("/node/delete", async (c) => {
+    const body = await c.req.json<{ data: ChatBody }>();
+    const d = body.data || {};
+    const conv = d.conv_id
+      ? await getOwnedConversation(c.env, d.conv_id, c.get("user")!.id)
+      : null;
+    if (!conv) return c.json({ data: null, em: "conversation not found" }, 404);
+    if (!d.node_idx || !HEX_IDX.test(d.node_idx)) return c.json({ data: null, em: "node_idx required" }, 400);
+
+    // Delete the node and every descendant (descendants carry it in prefix_idx).
+    await c.env.DB.prepare(
+      `DELETE FROM chat_nodes
+       WHERE conv_id = ?
+         AND (idx = ? OR hex(prefix_idx) LIKE '%' || ? || '%')`
+    ).bind(conv.id, hexToBytes(d.node_idx), d.node_idx.toLowerCase()).run();
+
+    return c.json({ data: { deleted: true }, em: "" });
+  });
+
+  // ----------------------------------------------------------------- queries
+
   api.get("/list", async (c) => {
-    const user = c.get("user");
-    if (!user) return c.json({ data: [], em: "" });
-
+    const user = c.get("user")!;
     const rows = await c.env.DB.prepare(
-      `SELECT conv_id, hex(idx) as idx, title, user_content, created_at
-       FROM chat_nodes
-       WHERE prefix_idx = X'' AND user_id = ?
-       ORDER BY created_at DESC`
+      `SELECT c.id, c.title, c.model_id, c.created_at, c.updated_at,
+              (SELECT COUNT(*) FROM chat_nodes n WHERE n.conv_id = c.id) AS node_count,
+              (SELECT user_content FROM chat_nodes n WHERE n.conv_id = c.id ORDER BY idx LIMIT 1) AS preview
+       FROM conversations c
+       WHERE c.user_id = ?
+       ORDER BY c.updated_at DESC`
     ).bind(user.id).all();
-
-    return c.json({ data: rows.results, em: "" });
+    return c.json({ data: rows.results || [], em: "" });
   });
 
   api.get("/tree", async (c) => {
     const convId = c.req.query("conv_id");
-    if (!convId) return c.json({ data: null, em: "conv_id required" });
+    if (!convId) return c.json({ data: null, em: "conv_id required" }, 400);
+    const conv = await getOwnedConversation(c.env, convId, c.get("user")!.id);
+    if (!conv) return c.json({ data: null, em: "conversation not found" }, 404);
+
+    // Abandoned streams (DO evicted, tab closed before writing) should not look
+    // like they are still generating forever.
+    await c.env.DB.prepare(
+      `UPDATE chat_nodes
+          SET meta = json_set(meta, '$.status', 'interrupted', '$.error', 'generation abandoned')
+        WHERE conv_id = ?
+          AND json_extract(meta, '$.status') = 'streaming'
+          AND CAST(json_extract(meta, '$.streaming_started_at') AS INTEGER) < ?`
+    ).bind(convId, Date.now() - 10 * 60 * 1000).run();
 
     const nodes = await c.env.DB.prepare(
-      `SELECT conv_id, hex(idx) as idx, title, hex(prefix_idx) as prefix_idx,
-              hex(scatter_from) as scatter_from, hex(gather_from) as gather_from,
+      `SELECT conv_id, hex(idx) AS idx, title, hex(prefix_idx) AS prefix_idx,
+              hex(scatter_from) AS scatter_from, hex(gather_from) AS gather_from,
               user_id, user_content, assistant_content, meta, created_at
        FROM chat_nodes WHERE conv_id = ? ORDER BY idx`
     ).bind(convId).all();
 
-    return c.json({ data: nodes.results, em: "" });
+    return c.json({ data: { conversation: conv, nodes: nodes.results || [] }, em: "" });
   });
 
-  api.post("/send", async (c) => {
-    const user = c.get("user");
-    const body = await c.req.json<{
-      data: { conv_id: string; message: string; node_idx?: string; model_id?: string };
-    }>();
-    const d = body.data;
-    if (!d.conv_id || !d.message) {
-      return c.json({ data: null, em: "conv_id and message required" });
+  api.get("/export", async (c) => {
+    const convId = c.req.query("conv_id") || "";
+    const nodeIdx = (c.req.query("node_idx") || "").toLowerCase();
+    const format = c.req.query("format") || "markdown";
+    const conv = await getOwnedConversation(c.env, convId, c.get("user")!.id);
+    if (!conv) return c.json({ data: null, em: "conversation not found" }, 404);
+
+    const all = await c.env.DB.prepare(
+      `SELECT hex(idx) AS idx, title, hex(prefix_idx) AS prefix_idx, user_content,
+              assistant_content, meta, created_at
+         FROM chat_nodes WHERE conv_id = ? ORDER BY idx`
+    ).bind(convId).all<any>();
+    const nodes = all.results || [];
+    const filename = (conv.title || "conversation").replace(/[^\w\u4e00-\u9fa5-]+/g, "_").slice(0, 80);
+
+    if (format === "json") {
+      const body = JSON.stringify({ conversation: conv, nodes }, null, 2);
+      return new Response(body, {
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${filename}.json"`,
+        },
+      });
     }
 
-    const { bytes: newIdxBytes, hex: newIdxHex } = await getNextIdx(c.env, d.conv_id);
-
-    let prefixHex = "";
-    let contextIdxHex = "";
-
-    if (d.node_idx) {
-      const targetNode = await c.env.DB.prepare(
-        "SELECT hex(prefix_idx) as prefix_idx FROM chat_nodes WHERE conv_id = ? AND idx = ?"
-      ).bind(d.conv_id, hexToBytes(d.node_idx)).first<{ prefix_idx: string }>();
-      if (targetNode) {
-        prefixHex = targetNode.prefix_idx ? `${targetNode.prefix_idx}${d.node_idx}` : d.node_idx;
-        contextIdxHex = d.node_idx;
-      }
-    } else {
-      const latest = await c.env.DB.prepare(
-        "SELECT hex(idx) as idx, hex(prefix_idx) as prefix_idx FROM chat_nodes WHERE conv_id = ? ORDER BY idx DESC LIMIT 1"
-      ).bind(d.conv_id).first<{ idx: string; prefix_idx: string }>();
-      if (latest) {
-        prefixHex = latest.prefix_idx ? `${latest.prefix_idx}${latest.idx}` : latest.idx;
-        contextIdxHex = latest.idx;
-      }
-    }
-
-    const contextMessages = contextIdxHex
-      ? await buildContext(c.env, d.conv_id, prefixHex.length > 4 ? prefixHex.slice(0, -4) : "", contextIdxHex)
+    const focus = nodeIdx || nodes[nodes.length - 1]?.idx || "";
+    const focusNode = nodes.find(n => n.idx.toLowerCase() === focus);
+    const path = focusNode
+      ? [...(focusNode.prefix_idx || "").toLowerCase().match(/.{4}/g) || []]
+          .map(h => nodes.find(n => n.idx.toLowerCase() === h))
+          .filter(Boolean)
+          .concat(focusNode)
       : [];
 
-    const llmMessages = [
-      { role: "system" as const, content: buildSystemPrompt() },
-      ...contextMessages.map(m => ({ role: m.role as "user" | "assistant", content: m.content })),
-      { role: "user" as const, content: d.message },
-    ];
-
-    const ts = now();
-    let assistantContent = "";
-    let usedModel = d.model_id || "";
-    try {
-      const result = await callLLM(c.env, llmMessages, d.model_id);
-      assistantContent = result.content;
-      usedModel = result.model_id;
-    } catch (err: any) {
-      assistantContent = `Error: ${err.message}`;
+    const parts = [`# ${conv.title || "Conversation"}\n`];
+    for (const node of path) {
+      parts.push(`## You\n\n${node.user_content}\n`);
+      if (node.assistant_content) parts.push(`## AI\n\n${node.assistant_content}\n`);
+      parts.push("---\n");
     }
 
-    const headings = parseHeadings(assistantContent);
-
-    await c.env.DB.prepare(
-      `INSERT INTO chat_nodes (conv_id, idx, title, prefix_idx, user_id, user_content, assistant_content, meta, created_at)
-       VALUES (?, ?, '', ?, ?, ?, ?, ?, ?)`
-    ).bind(d.conv_id, newIdxBytes, hexToBytes(prefixHex), user?.id ?? null, d.message, assistantContent, JSON.stringify({ model_id: usedModel }), ts).run();
-
-    return c.json({
-      data: { idx: newIdxHex, prefix_idx: prefixHex, user_content: d.message, assistant_content: assistantContent, headings, model_id: usedModel },
-      em: "",
-    });
-  });
-
-  api.post("/send/stream", async (c) => {
-    const user = c.get("user");
-    const body = await c.req.json<{
-      data: { conv_id: string; message: string; node_idx?: string; model_id?: string };
-    }>();
-    const d = body.data;
-    if (!d.conv_id || !d.message) {
-      return c.json({ data: null, em: "conv_id and message required" });
-    }
-
-    const { bytes: newIdxBytes, hex: newIdxHex } = await getNextIdx(c.env, d.conv_id);
-
-    let prefixHex = "";
-    let contextIdxHex = "";
-
-    if (d.node_idx) {
-      const targetNode = await c.env.DB.prepare(
-        "SELECT hex(prefix_idx) as prefix_idx FROM chat_nodes WHERE conv_id = ? AND idx = ?"
-      ).bind(d.conv_id, hexToBytes(d.node_idx)).first<{ prefix_idx: string }>();
-      if (targetNode) {
-        prefixHex = targetNode.prefix_idx ? `${targetNode.prefix_idx}${d.node_idx}` : d.node_idx;
-        contextIdxHex = d.node_idx;
-      }
-    } else {
-      const latest = await c.env.DB.prepare(
-        "SELECT hex(idx) as idx, hex(prefix_idx) as prefix_idx FROM chat_nodes WHERE conv_id = ? ORDER BY idx DESC LIMIT 1"
-      ).bind(d.conv_id).first<{ idx: string; prefix_idx: string }>();
-      if (latest) {
-        prefixHex = latest.prefix_idx ? `${latest.prefix_idx}${latest.idx}` : latest.idx;
-        contextIdxHex = latest.idx;
-      }
-    }
-
-    const contextMessages = contextIdxHex
-      ? await buildContext(c.env, d.conv_id, prefixHex.length > 4 ? prefixHex.slice(0, -4) : "", contextIdxHex)
-      : [];
-
-    const llmMessages = [
-      { role: "system" as const, content: buildSystemPrompt() },
-      ...contextMessages.map(m => ({ role: m.role as "user" | "assistant", content: m.content })),
-      { role: "user" as const, content: d.message },
-    ];
-
-    const doId = c.env.CHAT_SESSION_DO.idFromName(d.conv_id);
-    const stub = c.env.CHAT_SESSION_DO.get(doId) as unknown as ChatSessionDOStub;
-
-    const response = await stub.chat(
-      llmMessages,
-      d.model_id,
-      d.conv_id,
-      newIdxBytes,
-      {
-        user_content: d.message,
-        prefix_idx: hexToBytes(prefixHex),
-        title: d.message.slice(0, 50),
-        user_id: user?.id ?? null,
-      }
-    );
-
-    return new Response(response.body, {
+    return new Response(parts.join("\n"), {
       headers: {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache",
-        "Connection": "keep-alive",
-        "X-Node-Idx": newIdxHex,
-        "X-Prefix-Hex": prefixHex,
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(filename)}.md`,
       },
     });
   });
 
-  api.get("/stream/result", async (c) => {
-    const convId = c.req.query("conv_id");
-    const nodeIdx = c.req.query("node_idx");
-    if (!convId || !nodeIdx) {
-      return c.json({ data: null, em: "conv_id and node_idx required" });
-    }
+  api.post("/conversation/rename", async (c) => {
+    const body = await c.req.json<{ data: ChatBody }>();
+    const d = body.data || {};
+    const conv = d.conv_id
+      ? await getOwnedConversation(c.env, d.conv_id, c.get("user")!.id)
+      : null;
+    if (!conv) return c.json({ data: null, em: "conversation not found" }, 404);
+    if (!d.title?.trim()) return c.json({ data: null, em: "title required" }, 400);
 
-    const node = await c.env.DB.prepare(
-      `SELECT assistant_content, meta FROM chat_nodes WHERE conv_id = ? AND idx = ?`
-    ).bind(convId, hexToBytes(nodeIdx)).first<{ assistant_content: string; meta: string }>();
-
-    if (!node) {
-      return c.json({ data: null, em: "not found" });
-    }
-
-    const meta = JSON.parse(node.meta || "{}");
-    return c.json({
-      data: {
-        content: node.assistant_content,
-        model_id: meta.model_id,
-        status: meta.status || "complete",
-      },
-      em: "",
-    });
+    await setConversationTitle(c.env, conv.id, d.title.trim());
+    return c.json({ data: { id: conv.id, title: d.title.trim().slice(0, 200) }, em: "" });
   });
 
-  api.post("/branch", async (c) => {
-    const user = c.get("user");
-    const body = await c.req.json<{
-      data: { conv_id: string; node_idx: string; heading: string; message: string; model_id?: string };
-    }>();
-    const d = body.data;
-    if (!d.conv_id || !d.node_idx || !d.heading || !d.message) {
-      return c.json({ data: null, em: "conv_id, node_idx, heading, message required" });
-    }
+  api.post("/conversation/delete", async (c) => {
+    const body = await c.req.json<{ data: ChatBody }>();
+    const d = body.data || {};
+    const conv = d.conv_id
+      ? await getOwnedConversation(c.env, d.conv_id, c.get("user")!.id)
+      : null;
+    if (!conv) return c.json({ data: null, em: "conversation not found" }, 404);
 
-    const { bytes: newIdxBytes, hex: newIdxHex } = await getNextIdx(c.env, d.conv_id);
-    const parentNode = await c.env.DB.prepare(
-      "SELECT hex(prefix_idx) as prefix_idx FROM chat_nodes WHERE conv_id = ? AND idx = ?"
-    ).bind(d.conv_id, hexToBytes(d.node_idx)).first<{ prefix_idx: string }>();
-
-    const newPrefix = parentNode?.prefix_idx
-      ? `${parentNode.prefix_idx}${d.node_idx}`
-      : d.node_idx;
-
-    const contextMessages = await buildContext(c.env, d.conv_id, newPrefix.length > 4 ? newPrefix.slice(0, -4) : "", d.node_idx);
-
-    const llmMessages = [
-      { role: "system" as const, content: buildSystemPrompt() },
-      ...contextMessages.map(m => ({ role: m.role as "user" | "assistant", content: m.content })),
-      { role: "user" as const, content: d.message },
-    ];
-
-    const ts = now();
-    let assistantContent = "";
-    let usedModel = d.model_id || "";
-    try {
-      const result = await callLLM(c.env, llmMessages, d.model_id);
-      assistantContent = result.content;
-      usedModel = result.model_id;
-    } catch (err: any) {
-      assistantContent = `Error: ${err.message}`;
-    }
-
-    const headings = parseHeadings(assistantContent);
-
-    await c.env.DB.prepare(
-      `INSERT INTO chat_nodes (conv_id, idx, title, prefix_idx, scatter_from, user_id, user_content, assistant_content, meta, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(d.conv_id, newIdxBytes, `[Branch: ${d.heading}]`, hexToBytes(newPrefix), hexToBytes(d.node_idx), user?.id ?? null, d.message, assistantContent, JSON.stringify({ model_id: usedModel }), ts).run();
-
-    return c.json({ data: { idx: newIdxHex, prefix_idx: newPrefix, user_content: d.message, assistant_content: assistantContent, headings, model_id: usedModel }, em: "" });
+    // Stop in-flight generations before removing rows so they cannot resurrect them.
+    await callDO(c, conv.id, "/abort-all", { method: "POST" });
+    await deleteConversation(c.env, conv.id);
+    return c.json({ data: { deleted: true }, em: "" });
   });
 
   api.get("/models", async (c) => {
     const rows = await c.env.DB.prepare(
-      "SELECT model_id, display_name, provider_name, is_default FROM ai_models ORDER BY provider_name, model_id"
-    ).all();
-    return c.json({ data: rows.results, em: "" });
+      "SELECT id, model_id, display_name, provider_name, is_default FROM ai_models WHERE user_id = ? ORDER BY provider_name, model_id"
+    ).bind(c.get("user")!.id).all();
+    return c.json({ data: rows.results || [], em: "" });
   });
 
   return api;

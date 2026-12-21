@@ -12,6 +12,7 @@ export function parseProviderUrl(raw: string): ParsedUrl {
   pathname = pathname
     .replace(/\/chat\/completions\/?$/, "")
     .replace(/\/completions\/?$/, "");
+  if (pathname === "/") pathname = "";
 
   const hostname = url.hostname;
   const parts = hostname.split(".");
