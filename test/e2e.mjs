@@ -46,6 +46,15 @@ async function waitForHttp(url, timeout = 90_000) {
   throw new Error(`timeout waiting for ${url}`);
 }
 
+function killPort(port) {
+  try {
+    const out = execSync(`lsof -tiTCP:${port} -sTCP:LISTEN || true`, { encoding: "utf8" });
+    for (const pid of out.split(/\s+/).filter(Boolean)) {
+      try { process.kill(Number(pid), "SIGKILL"); } catch {}
+    }
+  } catch {}
+}
+
 async function main() {
   info("preparing isolated state");
   rmSync(resolve(ROOT, PERSIST), { recursive: true, force: true });
@@ -54,13 +63,16 @@ async function main() {
   });
   if (migrate.status !== 0) { console.error(migrate.stdout, migrate.stderr); throw new Error("migrations failed"); }
 
+  killPort(MOCK_PORT);
+  killPort(WORKER_PORT);
+
   info("starting mock LLM and wrangler dev");
   children.push(spawn(process.execPath, ["mock/llm-server.mjs", "--port", String(MOCK_PORT), "--chunk-delay", "150"], {
-    cwd: ROOT, stdio: "ignore",
+    cwd: ROOT, stdio: "ignore", detached: true,
   }));
   await waitForHttp(`${MOCK}/v1/models`);
   children.push(spawn("npx", ["wrangler", "dev", "--port", String(WORKER_PORT), "--persist-to", PERSIST, "--var", "ALLOW_DEV_LOGIN:1"], {
-    cwd: ROOT, stdio: "ignore",
+    cwd: ROOT, stdio: "ignore", detached: true,
   }));
   await waitForHttp(`${BASE}/api/health`);
 
@@ -129,8 +141,12 @@ async function main() {
   page.setDefaultTimeout(20_000);
 
   await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector("#tree");
-  await page.waitForFunction(() => !!document.querySelector("#model-select option") && !document.querySelector("#model-select").disabled);
+  await page.waitForSelector("#conv-list");
+  await page.waitForFunction(() => {
+    const trigger = document.querySelector("#model-trigger");
+    return trigger && !trigger.classList.contains("is-empty")
+      && document.querySelector("#model-trigger .model-name").textContent.trim() !== "选择模型";
+  });
   assert(await page.locator(".tree-empty").count() === 1, "sidebar starts empty");
 
   // ------------------------------------------------------------- send/stream
@@ -148,7 +164,8 @@ async function main() {
 
   await page.waitForFunction(() => document.querySelector(".tree-item.active .tree-item-label")?.textContent === "Hello browser");
   pass("sidebar shows the conversation title");
-  assert(await page.locator("#graph-wrap circle").count() === 1, "graph shows one node");
+  await page.waitForFunction(() => document.querySelectorAll("#outline-wide .o-row[data-idx]").length === 1);
+  pass("outline shows one node");
 
   // ----------------------------------------------------------------- branch
   info("branch by clicking a markdown heading");
@@ -159,8 +176,8 @@ async function main() {
   await page.waitForFunction(() => !document.querySelector(".streaming-indicator"));
   const secondBody = await page.locator(".msg-assistant .msg-body").nth(1).innerText();
   assert(/Tell me more about Alpha/.test(secondBody), "branch answer reflects the follow-up question", secondBody.slice(0, 100));
-  await page.waitForFunction(() => document.querySelectorAll("#graph-wrap circle").length === 2);
-  pass("graph shows the branch");
+  await page.waitForFunction(() => document.querySelectorAll("#outline-wide .o-row[data-idx]").length === 2);
+  pass("outline shows the branch");
   const userBubbles = await page.locator(".msg-user").count();
   assert(userBubbles === 2, "focus path contains the original message and the branch question", userBubbles);
 
@@ -170,7 +187,7 @@ async function main() {
   await page.locator('.msg-body[data-node-idx="0001"] h2.branch-heading').first().click();
   await page.waitForFunction(() => /\/conv\/[0-9a-f-]+\/0003$/.test(location.pathname));
   await page.waitForFunction(() => !document.querySelector(".streaming-indicator"));
-  await page.waitForFunction(() => document.querySelectorAll("#msg-ai-0001 .branch-chip").length === 2);
+  await page.waitForFunction(() => document.querySelectorAll("#msg-ai-0001 .branch-chip:not(.ghost)").length === 2);
   pass("parent message lists both child branches");
 
   const siblingChip = page.locator("#msg-ai-0003 .branch-chip").first();
@@ -202,15 +219,28 @@ async function main() {
   const reloadedUrl = new URL(page.url()).pathname;
   assert(/\/0002$/.test(reloadedUrl), "reload keeps focus on the branch", reloadedUrl);
 
-  await page.locator("#msg-ai-0002 .msg-fold-btn").last().click();
+  await page.locator("#msg-ai-0002 .msg-copy-btn").click();
   const clipboard = await page.evaluate(() => navigator.clipboard.readText());
   assert(clipboard.includes("Tell me more about Alpha"), "copy button copies the raw markdown", clipboard.slice(0, 80));
 
+  // ---------------------------------------------------------------- outline
+  info("outline navigation");
+  assert(await page.locator("#outline-wide .o-row[data-idx]").count() === 3, "outline lists all nodes");
+  await page.locator('#outline-wide .o-row[data-idx="0001"]').click();
+  await page.waitForFunction(() => /\/0001$/.test(location.pathname));
+  pass("clicking an outline row focuses that node");
+
+  await page.locator('#outline-wide .o-row[data-idx="0001"]').focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => /\/0002$/.test(location.pathname));
+  pass("outline keyboard navigation focuses a child node");
+
   // ---------------------------------------------------------------- export
   info("export the focus path as markdown");
-  await page.locator(".tree-item.active").hover();
   const downloadPromise = page.waitForEvent("download");
-  await page.click(".tree-item.active .conv-actions button[title='导出 Markdown']");
+  await page.click("#btn-overflow");
+  await page.locator(".popover .menu-item", { hasText: "导出 Markdown" }).click();
   const download = await downloadPromise;
   const exportPath = resolve(ROOT, ".tmp/e2e-export.md");
   await download.saveAs(exportPath);
@@ -219,19 +249,32 @@ async function main() {
     "exported markdown contains the focus path", exported.slice(0, 160));
   await page.screenshot({ path: resolve(ROOT, ".tmp/e2e-branches.png") });
 
+  // ---------------------------------------------------------------- theme
+  info("dark mode from the overflow menu");
+  await page.click("#btn-overflow");
+  await page.locator(".popover .menu-item", { hasText: "深色" }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+  pass("theme switches to dark");
+  await page.click("#btn-overflow");
+  await page.locator(".popover .menu-item", { hasText: "浅色" }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+  pass("theme switches back to light");
+
   // ------------------------------------------------------- delete a node
   info("delete a branch node from the UI");
   await page.locator("#msg-ai-0002 .branch-chip").first().click();
   await page.waitForFunction(() => /\/0003$/.test(location.pathname));
   await page.hover("#msg-0003");
   await page.click("#msg-0003 .msg-del");
-  await page.waitForFunction(() => document.querySelectorAll("#graph-wrap circle").length === 2);
+  await page.waitForFunction(() => document.querySelectorAll("#outline-wide .o-row[data-idx]").length === 2);
   await page.waitForFunction(() => /\/0002$/.test(location.pathname));
   pass("deleting a branch node prunes its subtree");
 
   // ------------------------------------------------------------------ stop
   info("stop a slow generation, then retry");
-  await page.selectOption("#model-select", slow.id);
+  await page.click("#model-trigger");
+  await page.click(`.popover .menu-item[data-model-id="${slow.id}"]`);
+  await page.waitForFunction(() => document.querySelector("#model-trigger .model-name").textContent.includes("mock-slow"));
   await page.fill("#input", "Slow one");
   await page.press("#input", "Enter");
   await page.waitForSelector(".streaming-indicator");
@@ -272,6 +315,15 @@ async function main() {
   await page.waitForFunction(() => location.pathname === "/");
   pass("delete navigates back home");
 
+  // --------------------------------------------------------------- settings
+  info("settings page");
+  await page.goto(`${BASE}/settings`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#provider-content .provider-card");
+  assert(await page.locator(".nav-item.active").innerText() === "供应商与模型", "settings opens on providers");
+  await page.click('.nav-item[data-section="account"]');
+  await page.waitForFunction(() => document.querySelector("#account-email").textContent.includes("e2e@test.local"));
+  pass("account section shows the signed-in user");
+
   assert(consoleErrors.length === 0, "no uncaught page errors", consoleErrors.join("\n"));
 
   await page.screenshot({ path: resolve(ROOT, ".tmp/e2e-final.png") });
@@ -281,13 +333,22 @@ async function main() {
   return failures === 0 ? 0 : 1;
 }
 
+function shutdown() {
+  for (const child of children) {
+    try { process.kill(-child.pid, "SIGTERM"); } catch {}
+    try { child.kill("SIGTERM"); } catch {}
+  }
+  killPort(MOCK_PORT);
+  killPort(WORKER_PORT);
+}
+
 main()
   .then((code) => {
-    for (const c of children) { try { c.kill("SIGTERM"); } catch {} }
+    shutdown();
     setTimeout(() => process.exit(code), 500);
   })
   .catch((err) => {
     console.error("\x1b[31mfatal:\x1b[0m", err);
-    for (const c of children) { try { c.kill("SIGTERM"); } catch {} }
+    shutdown();
     setTimeout(() => process.exit(1), 500);
   });

@@ -3,32 +3,99 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>供应商管理 - Tree of Threads</title>
+  <meta name="color-scheme" content="light dark">
+  <title>设置 · Tree of Threads</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("tot-theme");
+        document.documentElement.dataset.theme = t || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <div class="app provider-sidebar-hidden">
-    <aside class="sidebar">
-      <div class="sidebar-header">
-        <h1><a href="/" style="color:inherit;text-decoration:none">🌲 ToT</a></h1>
-        <a href="/" class="btn-settings" title="返回聊天">←</a>
-      </div>
-      <nav id="tree"></nav>
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 2.5v11M2.5 8h11"/></symbol>
+    <symbol id="i-back" viewBox="0 0 16 16"><path d="M10 3.5L5.5 8l4.5 4.5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 16 16"><path d="M3 4.5h10M6.2 4.5V3.2h3.6v1.3M4.6 4.5l.5 8.3h5.8l.5-8.3"/><path d="M6.7 7v3.3M9.3 7v3.3"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.2 8.4l3.1 3.1 6.5-6.5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.6"/><path d="M8 1.4v1.5M8 13.1v1.5M1.4 8h1.5M13.1 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.2 9.7A5.7 5.7 0 015.9 2.6a5.7 5.7 0 107.3 7.1z"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 16 16"><path d="M6.2 2.6H3.6a1 1 0 00-1 1v8.8a1 1 0 001 1h2.6M9.7 5.2L12.5 8l-2.8 2.8M12.5 8H6.2"/></symbol>
+    <symbol id="i-user" viewBox="0 0 16 16"><circle cx="8" cy="5.6" r="2.6"/><path d="M3.2 13.2a4.8 4.8 0 019.6 0"/></symbol>
+  </svg>
+
+  <div class="settings-shell">
+    <aside class="settings-nav">
+      <a class="settings-brand" href="/">
+        <span class="brand-mark" aria-hidden="true">🌲</span>
+        <span>Tree of Threads</span>
+      </a>
+      <nav aria-label="设置导航">
+        <button class="nav-item active" data-section="providers" aria-current="page">供应商与模型</button>
+        <button class="nav-item" data-section="appearance">外观</button>
+        <button class="nav-item" data-section="account">账户</button>
+      </nav>
+      <a class="btn btn-ghost settings-back" href="/">
+        <svg class="icon icon-sm"><use href="#i-back"></use></svg>
+        返回聊天
+      </a>
     </aside>
 
-    <main class="main">
-      <div class="main-header">
-        <div class="main-header-title-wrap">
-          <a href="/" class="btn-mobile-menu">←</a>
-          <span class="main-header-title-text">供应商管理</span>
+    <main class="settings-main">
+      <header class="settings-head">
+        <div style="flex:1;min-width:0">
+          <h1 id="settings-title">供应商与模型</h1>
+          <p id="settings-sub">每个账号独立配置，互相不可见；API Key 只保存在服务端。</p>
         </div>
-        <button id="btn-add-provider" class="btn-add-provider-page">＋ 添加供应商</button>
-      </div>
-      <div class="provider-content" id="provider-content"></div>
+        <button class="btn btn-primary" id="btn-add-provider">
+          <svg class="icon icon-sm"><use href="#i-plus"></use></svg>
+          添加供应商
+        </button>
+      </header>
+
+      <section class="settings-section" id="section-providers">
+        <div id="provider-content"></div>
+      </section>
+
+      <section class="settings-section" id="section-appearance" hidden>
+        <div class="theme-options" role="radiogroup" aria-label="外观">
+          <button class="theme-option" data-theme-choice="system" role="radio" aria-checked="false">
+            <span class="theme-swatch system" aria-hidden="true"></span>
+            <span>跟随系统</span>
+          </button>
+          <button class="theme-option" data-theme-choice="light" role="radio" aria-checked="false">
+            <span class="theme-swatch light" aria-hidden="true"></span>
+            <span>浅色</span>
+          </button>
+          <button class="theme-option" data-theme-choice="dark" role="radio" aria-checked="false">
+            <span class="theme-swatch dark" aria-hidden="true"></span>
+            <span>深色</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="settings-section" id="section-account" hidden>
+        <div class="account-row">
+          <span class="avatar" id="account-avatar">?</span>
+          <div class="account-meta">
+            <div class="account-email" id="account-email">加载中…</div>
+            <div class="account-note" id="account-note">Passkey 登录</div>
+          </div>
+          <button class="btn btn-ghost" id="btn-logout">
+            <svg class="icon icon-sm"><use href="#i-logout"></use></svg>
+            退出登录
+          </button>
+        </div>
+        <p class="hint">已启用的 Passkey 设备与当前会话管理仍在开发中；目前退出登录会吊销当前浏览器会话。</p>
+      </section>
     </main>
   </div>
 
-  <!-- 添加供应商弹窗 -->
+  <!-- 添加供应商 -->
   <dialog id="dialog-add-provider">
     <form id="form-probe" class="dialog-inner">
       <h2>添加 AI 供应商</h2>
@@ -38,12 +105,12 @@
       </label>
       <label>
         API Key（可选）
-        <input type="text" id="input-key" placeholder="sk-...">
+        <input type="text" id="input-key" placeholder="sk-..." autocomplete="off">
       </label>
       <div id="probe-status" class="probe-status"></div>
       <div class="dialog-actions">
-        <button type="button" id="btn-cancel">取消</button>
-        <button type="submit" id="btn-probe">探测</button>
+        <button type="button" class="btn btn-ghost" id="btn-cancel">取消</button>
+        <button type="submit" class="btn btn-primary" id="btn-probe">探测模型</button>
       </div>
     </form>
 
@@ -63,24 +130,24 @@
       </label>
       <label>
         API Key
-        <input type="text" id="confirm-key">
+        <input type="text" id="confirm-key" autocomplete="off">
       </label>
       <div class="model-list">
         <h3>模型</h3>
         <div id="model-checkboxes"></div>
         <div class="add-model-manual">
           <input type="text" id="input-manual-model" placeholder="手动输入模型名">
-          <button type="button" id="btn-add-model">添加</button>
+          <button type="button" class="btn btn-ghost" id="btn-add-model">添加</button>
         </div>
       </div>
       <div class="dialog-actions">
-        <button type="button" id="btn-back">返回</button>
-        <button type="submit" id="btn-save">保存</button>
+        <button type="button" class="btn btn-ghost" id="btn-back">返回</button>
+        <button type="submit" class="btn btn-primary" id="btn-save">保存</button>
       </div>
     </form>
   </dialog>
 
-  <!-- 添加模型弹窗 -->
+  <!-- 添加模型 -->
   <dialog id="dialog-add-model">
     <form id="form-add-model" class="dialog-inner">
       <h2>添加模型到 <span id="add-model-provider"></span></h2>
@@ -97,13 +164,14 @@
         <input type="text" id="input-model-display">
       </label>
       <div class="dialog-actions">
-        <button type="button" id="btn-cancel-model">取消</button>
-        <button type="button" id="btn-probe-model">重新探测</button>
-        <button type="submit">添加</button>
+        <button type="button" class="btn btn-ghost" id="btn-cancel-model">取消</button>
+        <button type="button" class="btn btn-ghost" id="btn-probe-model">重新探测</button>
+        <button type="submit" class="btn btn-primary">添加</button>
       </div>
     </form>
   </dialog>
 
+  <div class="toast-stack" id="toasts" aria-live="polite"></div>
   <script type="module" src="/providers.js"></script>
 </body>
 </html>

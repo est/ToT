@@ -21,6 +21,7 @@ interface SendPayload {
   message: string;
   parentIdx: string | null;
   modelId?: string;
+  fromHeading?: string;
   stream?: boolean;
 }
 
@@ -127,7 +128,7 @@ export class ChatSessionDO extends DurableObject<Env> {
         { role: "user" as const, content: message },
       ];
 
-      await this.insertNode(p.convId, idxHex, parentPrefix, message, p.userId);
+      await this.insertNode(p.convId, idxHex, parentPrefix, message, p.userId, p.fromHeading);
       await touchConversation(this.env, p.convId);
 
       const model = await this.resolveModel(p.modelId, p.userId);
@@ -508,11 +509,11 @@ export class ChatSessionDO extends DurableObject<Env> {
     ).bind(convId).first<{ idx: string; prefix_idx: string; user_content: string; assistant_content: string; meta: string }>();
   }
 
-  private async insertNode(convId: string, idxHex: string, prefixHex: string, message: string, userId: number) {
+  private async insertNode(convId: string, idxHex: string, prefixHex: string, message: string, userId: number, fromHeading?: string) {
     await this.env.DB.prepare(
       `INSERT INTO chat_nodes
-         (conv_id, idx, title, prefix_idx, user_id, user_content, assistant_content, meta, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)`
+         (conv_id, idx, title, prefix_idx, user_id, user_content, user_meta, assistant_content, meta, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?)`
     ).bind(
       convId,
       toBytes(idxHex),
@@ -520,6 +521,7 @@ export class ChatSessionDO extends DurableObject<Env> {
       toBytes(prefixHex),
       userId,
       message,
+      JSON.stringify(fromHeading ? { from_heading: fromHeading.slice(0, 200) } : {}),
       JSON.stringify({ status: "streaming", streaming_started_at: Date.now() }),
       Math.floor(Date.now() / 1000)
     ).run();

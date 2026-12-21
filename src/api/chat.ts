@@ -13,6 +13,7 @@ interface ChatBody {
   message?: string;
   node_idx?: string;
   model_id?: string;
+  from_heading?: string;
   title?: string;
 }
 
@@ -92,6 +93,7 @@ export function createChatRoutes() {
         message: prep.message,
         parentIdx: d.node_idx || null,
         modelId: d.model_id,
+        fromHeading: d.from_heading,
         stream: false,
       }),
     });
@@ -112,6 +114,7 @@ export function createChatRoutes() {
         message: prep.message,
         parentIdx: d.node_idx || null,
         modelId: d.model_id,
+        fromHeading: d.from_heading,
         stream: true,
       }),
       headers: { "Content-Type": "application/json" },
@@ -234,7 +237,7 @@ export function createChatRoutes() {
     const nodes = await c.env.DB.prepare(
       `SELECT conv_id, hex(idx) AS idx, title, hex(prefix_idx) AS prefix_idx,
               hex(scatter_from) AS scatter_from, hex(gather_from) AS gather_from,
-              user_id, user_content, assistant_content, meta, created_at
+              user_id, user_content, user_meta, assistant_content, meta, created_at
        FROM chat_nodes WHERE conv_id = ? ORDER BY idx`
     ).bind(convId).all();
 

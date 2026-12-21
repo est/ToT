@@ -2,39 +2,52 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>登录 - Tree of Threads</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>登录 · Tree of Threads</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("tot-theme");
+        document.documentElement.dataset.theme = t || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <div class="login-page">
     <div class="login-card">
-      <h1 class="login-title">🌲 Tree of Threads 🪡</h1>
-      <p class="login-sub">Passkey 登录</p>
+      <h1 class="login-title">
+        <span class="brand-mark" aria-hidden="true">🌲</span>
+        Tree of Threads
+      </h1>
+      <p class="login-sub">把对话长成一棵树 · Passkey 登录，无密码</p>
 
       <div id="step-default">
         <div class="login-actions">
-          <button id="btn-register" class="btn-secondary">注册</button>
-          <button id="btn-login" class="btn-primary">登录</button>
+          <button id="btn-login" class="btn btn-primary">登录</button>
+          <button id="btn-register" class="btn btn-ghost">注册</button>
         </div>
         <div class="login-links">
           <a href="#" id="link-recover">找回账号</a>
-          <a href="#" id="link-other-login">其他登录</a>
+          <a href="#" id="link-other-login">换一种方式登录</a>
         </div>
       </div>
 
       <div id="step-email" style="display:none">
-        <label class="login-label">邮箱</label>
-        <input type="email" id="email" placeholder="you@example.com" autofocus>
+        <label class="login-label" for="email">邮箱</label>
+        <input type="email" id="email" placeholder="you@example.com" autocomplete="username webauthn" autofocus>
         <div class="login-actions">
-          <button id="btn-back" class="btn-secondary">返回</button>
-          <button id="btn-register-confirm" class="btn-primary">注册</button>
+          <button id="btn-back" class="btn btn-ghost">返回</button>
+          <button id="btn-register-confirm" class="btn btn-primary">注册 Passkey</button>
         </div>
       </div>
 
       <div id="step-status" style="display:none">
         <p id="status-text" class="login-status"></p>
-        <button id="btn-retry" class="btn-secondary" style="display:none">重试</button>
+        <button id="btn-retry" class="btn btn-ghost" style="display:none;width:100%">重试</button>
       </div>
     </div>
   </div>

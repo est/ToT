@@ -3,55 +3,154 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>🌲 Tree of Threads 🪡</title>
+  <meta name="color-scheme" content="light dark">
+  <title>Tree of Threads</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("tot-theme");
+        document.documentElement.dataset.theme = t || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/style.css">
-  <script src="/vendor/marked.min.js"></script>
-  <script src="/vendor/purify.min.js"></script>
 </head>
 <body>
-  <div class="app">
-    <div class="sidebar-overlay" id="sidebar-overlay"></div>
-    <aside class="sidebar" id="sidebar">
-      <div class="sidebar-header">
-        <h1>🌲 Tree of Threads 🪡</h1>
-        <div class="header-actions">
-          <button id="btn-new-chat" title="新对话">＋</button>
-          <a href="/providers.html" class="btn-settings" title="供应商管理">⚙</a>
-          <button id="btn-toggle-sidebar" class="btn-toggle" title="隐藏侧栏">✕</button>
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 2.5v11M2.5 8h11"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 16 16"><path d="M2.5 5h2.2M7.1 5h6.4M2.5 11h4.2M9.1 11h4.4"/><circle cx="5.9" cy="5" r="1.4"/><circle cx="7.9" cy="11" r="1.4"/></symbol>
+    <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2L14 14"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 16 16"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/></symbol>
+    <symbol id="i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+    <symbol id="i-more" viewBox="0 0 16 16"><circle cx="3.2" cy="8" r="1.15" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.15" fill="currentColor" stroke="none"/><circle cx="12.8" cy="8" r="1.15" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 16 16"><path d="M6.5 4.5L10 8l-3.5 3.5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 3.5h-7A1 1 0 002.5 4.5v7"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 16 16"><path d="M3 4.5h10M6.2 4.5V3.2h3.6v1.3M4.6 4.5l.5 8.3h5.8l.5-8.3"/><path d="M6.7 7v3.3M9.3 7v3.3"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 16 16"><path d="M10.8 2.7l2.5 2.5L6.1 12.4l-3.3 1 1-3.3 7-7.4z"/><path d="M9.4 4.2l2.4 2.4"/></symbol>
+    <symbol id="i-download" viewBox="0 0 16 16"><path d="M8 2.5v7.8M4.6 7.2L8 10.6l3.4-3.4M3 13.4h10"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.6"/><path d="M8 1.4v1.5M8 13.1v1.5M1.4 8h1.5M13.1 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.2 9.7A5.7 5.7 0 015.9 2.6a5.7 5.7 0 107.3 7.1z"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 16 16"><path d="M6.2 2.6H3.6a1 1 0 00-1 1v8.8a1 1 0 001 1h2.6M9.7 5.2L12.5 8l-2.8 2.8M12.5 8H6.2"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 16 16"><rect x="4.4" y="4.4" width="7.2" height="7.2" rx="1.2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-send" viewBox="0 0 16 16"><path d="M8 13V3.2M3.6 7.6L8 3.2l4.4 4.4"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 16 16"><circle cx="4" cy="3.1" r="1.5"/><circle cx="4" cy="12.9" r="1.5"/><circle cx="12.2" cy="6.2" r="1.5"/><path d="M4 4.6v6.8M4 8.6a3.6 3.6 0 003.6-3.6h3.1"/></symbol>
+    <symbol id="i-back" viewBox="0 0 16 16"><path d="M10 3.5L5.5 8l4.5 4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.2 8.4l3.1 3.1 6.5-6.5"/></symbol>
+    <symbol id="i-user" viewBox="0 0 16 16"><circle cx="8" cy="5.6" r="2.6"/><path d="M3.2 13.2a4.8 4.8 0 019.6 0"/></symbol>
+  </svg>
+
+  <div class="app-shell" id="app">
+    <div class="scrim" id="scrim"></div>
+
+    <aside class="sidebar" id="sidebar" aria-label="会话与路径">
+      <header class="sidebar-head">
+        <a class="brand" href="/" aria-label="Tree of Threads 首页">
+          <span class="brand-mark" aria-hidden="true">🌲</span>
+          <span class="brand-name">Tree of Threads</span>
+        </a>
+        <div class="head-actions">
+          <button class="icon-btn" id="btn-new-chat" title="新对话" aria-label="新对话">
+            <svg class="icon"><use href="#i-plus"></use></svg>
+          </button>
+          <a class="icon-btn" href="/settings" title="设置" aria-label="设置">
+            <svg class="icon"><use href="#i-settings"></use></svg>
+          </a>
+          <button class="icon-btn sidebar-close" id="btn-close-sidebar" title="关闭侧栏" aria-label="关闭侧栏">
+            <svg class="icon"><use href="#i-close"></use></svg>
+          </button>
         </div>
+      </header>
+
+      <div class="sidebar-tabs" role="tablist" aria-label="侧栏视图">
+        <button class="tab" id="tab-conversations" role="tab" aria-selected="true" aria-controls="pane-conversations" data-pane="conversations">会话</button>
+        <button class="tab" id="tab-outline" role="tab" aria-selected="false" aria-controls="pane-outline" data-pane="outline">路径</button>
       </div>
-      <div class="sidebar-search">
-        <input id="conv-search" type="search" placeholder="搜索会话…" autocomplete="off">
+
+      <div class="sidebar-pane" id="pane-conversations" data-pane="conversations" role="tabpanel" aria-labelledby="tab-conversations">
+        <div class="search-box">
+          <svg class="icon icon-sm"><use href="#i-search"></use></svg>
+          <input id="conv-search" type="search" placeholder="搜索会话…" aria-label="搜索会话" autocomplete="off">
+        </div>
+        <nav class="conv-list" id="conv-list" aria-label="会话列表"></nav>
       </div>
-      <nav id="tree"></nav>
+
+      <div class="sidebar-pane outline-pane" id="pane-outline" data-pane="outline" role="tabpanel" aria-labelledby="tab-outline" hidden>
+        <div class="outline-head">
+          <span>本会话路径</span>
+          <span class="count" id="outline-count-pane"></span>
+        </div>
+        <div class="outline" id="outline" role="tree" aria-label="本会话路径"></div>
+      </div>
+
+      <footer class="sidebar-foot">
+        <button class="user-chip" id="btn-user-menu" aria-haspopup="menu">
+          <span class="avatar" id="user-avatar">?</span>
+          <span class="user-chip-name" id="user-email">未登录</span>
+          <svg class="icon icon-sm"><use href="#i-chevron-down"></use></svg>
+        </button>
+      </footer>
     </aside>
 
     <main class="main">
-      <div class="main-header">
-        <div class="main-header-title-wrap">
-          <button id="btn-mobile-menu" class="btn-mobile-menu" style="display:none">☰</button>
-          <span id="main-header-title" class="main-header-title-text">选择一个会话</span>
+      <header class="topbar">
+        <button class="icon-btn menu-btn" id="btn-mobile-menu" aria-label="打开侧栏">
+          <svg class="icon icon-lg"><use href="#i-menu"></use></svg>
+        </button>
+        <nav class="crumbs" id="crumbs" aria-label="当前路径"></nav>
+        <div class="topbar-actions">
+          <button class="icon-btn" id="btn-overflow" title="更多" aria-label="更多" aria-haspopup="menu">
+            <svg class="icon icon-lg"><use href="#i-more"></use></svg>
+          </button>
         </div>
-        <div class="header-right">
-          <select id="model-select" class="model-select"></select>
-          <span id="main-header-meta" class="header-meta"></span>
-        </div>
+      </header>
+
+      <div class="stream-wrap" id="stream-wrap">
+        <div class="stream" id="messages" aria-live="polite" aria-label="对话"></div>
       </div>
-      <div class="messages" id="messages">
-        <div class="empty-state">
-          <div class="empty-state-icon">&gt;_</div>
-          <div class="empty-state-text">开始新的对话</div>
-        </div>
-      </div>
-      <div class="input-area">
-        <textarea id="input" placeholder="发消息…" rows="1"></textarea>
-        <button id="btn-stop" class="btn-stop" style="display:none">停止</button>
-        <button id="send">发送</button>
+
+      <div class="composer-wrap">
+        <form class="composer" id="composer">
+          <label class="sr-only" for="input">消息</label>
+          <textarea id="input" rows="1" placeholder="发消息… （Enter 发送，Shift+Enter 换行）" maxlength="32000"></textarea>
+          <div class="composer-foot">
+            <div class="composer-left">
+              <button type="button" class="model-trigger" id="model-trigger" aria-haspopup="menu">
+                <span class="model-dot" aria-hidden="true"></span>
+                <span class="model-name">选择模型</span>
+                <svg class="icon icon-sm"><use href="#i-chevron-down"></use></svg>
+              </button>
+            </div>
+            <div class="composer-right">
+              <button type="button" class="btn btn-ghost" id="btn-stop" hidden>
+                <svg class="icon icon-sm"><use href="#i-stop"></use></svg>
+                停止
+              </button>
+              <button type="submit" class="btn btn-primary" id="send" disabled>
+                <svg class="icon icon-sm"><use href="#i-send"></use></svg>
+                发送
+              </button>
+            </div>
+          </div>
+        </form>
       </div>
     </main>
+
+    <aside class="outline-panel" id="outline-panel" aria-label="路径面板">
+      <div class="outline-head">
+        <span>路径</span>
+        <span class="count" id="outline-count"></span>
+      </div>
+      <div class="outline" id="outline-wide" role="tree" aria-label="本会话路径"></div>
+      <div class="sidebar-foot" id="conv-meta"></div>
+    </aside>
   </div>
 
+  <div class="toast-stack" id="toasts" aria-live="polite"></div>
+
+  <script src="/vendor/marked.min.js"></script>
+  <script src="/vendor/purify.min.js"></script>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

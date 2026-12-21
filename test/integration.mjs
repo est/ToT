@@ -10,7 +10,7 @@
  *
  * Pass --keep to leave the servers running and the state dir in place.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, execSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
@@ -126,10 +126,20 @@ async function waitForHttp(url, timeoutMs = 90_000) {
 
 let mockLog = "";
 
+function killPort(port) {
+  try {
+    const out = execSync(`lsof -tiTCP:${port} -sTCP:LISTEN || true`, { encoding: "utf8" });
+    for (const pid of out.split(/\s+/).filter(Boolean)) {
+      try { process.kill(Number(pid), "SIGKILL"); } catch {}
+    }
+  } catch {}
+}
+
 function startMock() {
   const child = spawn(process.execPath, ["mock/llm-server.mjs", "--port", String(MOCK_PORT), "--chunk-delay", "45"], {
     cwd: ROOT,
     stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
   });
   children.push(child);
   child.stderr.on("data", d => {
@@ -143,6 +153,7 @@ function startWorker() {
   const child = spawn("npx", ["wrangler", "dev", "--port", String(WORKER_PORT), "--persist-to", PERSIST, "--var", "ALLOW_DEV_LOGIN:1"], {
     cwd: ROOT,
     stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
   });
   children.push(child);
   child.stderr.on("data", d => process.env.VERBOSE && process.stderr.write(`[wrangler] ${d}`));
@@ -151,8 +162,11 @@ function startWorker() {
 
 function shutdown() {
   for (const child of children) {
+    try { process.kill(-child.pid, "SIGTERM"); } catch {}
     try { child.kill("SIGTERM"); } catch {}
   }
+  killPort(MOCK_PORT);
+  killPort(WORKER_PORT);
 }
 
 // ------------------------------------------------------------------- helpers
@@ -163,10 +177,10 @@ async function login(client, email) {
   return client;
 }
 
-async function send(client, { conv_id, message, node_idx, model_id }) {
+async function send(client, { conv_id, message, node_idx, model_id, from_heading }) {
   const res = await client.raw("/api/chat/send/stream", {
     method: "POST",
-    data: { conv_id, message, node_idx, model_id },
+    data: { conv_id, message, node_idx, model_id, from_heading },
   });
   if (res.status !== 200) {
     const text = await res.text();
@@ -197,6 +211,9 @@ async function main() {
     console.error(migrate.stdout, migrate.stderr);
     throw new Error("migrations failed");
   }
+
+  killPort(MOCK_PORT);
+  killPort(WORKER_PORT);
 
   info("starting mock LLM and wrangler dev");
   startMock();
@@ -313,10 +330,13 @@ async function main() {
   await collect(second.res);
 
   // ----------------------------------------------------------------- branch
-  const branch = await send(alice, { conv_id: first.convId, message: "Branch from 0001", node_idx: "0001", model_id: FAST });
+  const branch = await send(alice, { conv_id: first.convId, message: "Branch from 0001", node_idx: "0001", model_id: FAST, from_heading: "Alpha" });
   assertEq(branch.nodeIdx, "0003", "branch gets idx 0003");
   assertEq(branch.prefixHex, "0001", "branch is a sibling of 0002");
   await collect(branch.res);
+  const branchTree = (await alice.json(`/api/chat/tree?conv_id=${first.convId}`)).body.data;
+  const branchNode = branchTree.nodes.find(n => n.idx === branch.nodeIdx);
+  assertEq(JSON.parse(branchNode.user_meta || "{}").from_heading, "Alpha", "branch remembers which heading it came from");
 
   // ------------------------------------------------------- concurrent sends
   info("two concurrent sends must become distinct siblings (idx race)");

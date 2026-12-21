@@ -68,8 +68,18 @@ npm run test:integration # mock LLM + wrangler dev + 真实 API（isolated state
 npm run test:e2e         # Playwright + 系统 Edge 跑真实前端
 ```
 
-集成测试覆盖并发发送（2 / 20 条）、多用户与 provider 隔离、断线重连、停止、重试、上游失败、节点/会话删除。
-浏览器 E2E 覆盖流式渲染、点击标题开分支、同层/子分支切换、快捷键、刷新恢复、导出、重命名、搜索、删除。
+集成测试覆盖并发发送（2 / 20 条）、多用户与 provider 隔离、断线重连、停止、重试、上游失败、节点/会话删除、导出。
+浏览器 E2E 覆盖流式渲染、点击标题开分支、同层/子分支切换、路径树导航、快捷键、深色模式、刷新恢复、导出、重命名、搜索、设置页、删除。
+
+## 界面
+
+- **三栏**：左侧会话与搜索，中间 focus 路径流，右侧当前会话的路径树（≥1280px）。窄屏时路径树进入左栏「会话 / 路径」tab，再窄则左栏变抽屉。
+- **路径树**：缩进 + 状态圆点 + focus 高亮，可折叠、可用方向键导航；虚线节点是还没走的 `##` 标题。
+- **分支导航**：每条回答底部有子分支 chips、同层 `X/N` 上下切换、未探索标题；点 `##` 标题即可开新分支。
+- **Composer**：模型选择、停止/发送合在输入框内；支持 Enter 发送、Shift+Enter 换行、IME。
+- **主题**：浅色/深色/跟随系统（右上角 `⋯` 或设置页），选择保存在浏览器。
+- **设置**：`/settings` 统一管理供应商与模型、外观、账户；`/providers.html` 仍可直接访问。
+- **快捷键**：`Alt+←/→/↑/↓` 父节点 / 最新子节点 / 同层切换；路径树内用方向键与 Enter。
 
 ## 架构
 
@@ -132,6 +142,7 @@ Browser ──SSE──> Worker (Hono) ──> ChatSessionDO (per conv) ──> 
 | [026](docs/ADR/026.chat.sse-node-subscription.md) | SSE 按节点订阅、中断/重试语义 |
 | [027](docs/ADR/027.chat.context-budget.md) | 上下文预算与截断 |
 | [028](docs/ADR/028.dev.mock-llm-and-integration-tests.md) | mock LLM 与测试策略 |
+| [029](docs/ADR/029.ui.shell-and-navigation.md) | 界面：三栏壳、路径树、分支导航、主题 |
 
 ## 技术栈
 
