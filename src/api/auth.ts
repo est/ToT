@@ -1,11 +1,13 @@
 import { Hono } from "hono";
-import { Env, User, now, packSessionCookie, blobToHex } from "../lib/types";
+import { Env, User, now, unpackSessionCookie } from "../lib/types";
 import {
   getRpId, getRpOrigin,
   regOptions, regVerify,
   authOptions, authOptionsAnonymous, authVerify,
   createUserSession,
+  removeSession,
 } from "../lib/auth";
+import { isSecureRequest, sessionCookie } from "../middleware/auth";
 
 const CHALLENGE_TTL = 300;
 
@@ -46,9 +48,8 @@ export function createAuthRoutes() {
     const tokenHex = await createUserSession(c.env.DB, user);
     const tokenBytes = new Uint8Array(16);
     for (let i = 0; i < 16; i++) tokenBytes[i] = parseInt(tokenHex.substr(i * 2, 2), 16);
-    const cookie = packSessionCookie(user.id, tokenBytes);
 
-    c.header("Set-Cookie", `session=${cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}`);
+    c.header("Set-Cookie", sessionCookie(user.id, tokenBytes, isSecureRequest(c)));
     return c.json({ data: { id: user.id, email: user.email }, em: "" });
   });
 
@@ -103,13 +104,47 @@ export function createAuthRoutes() {
     const tokenHex = await createUserSession(c.env.DB, user);
     const tokenBytes = new Uint8Array(16);
     for (let i = 0; i < 16; i++) tokenBytes[i] = parseInt(tokenHex.substr(i * 2, 2), 16);
-    const cookie = packSessionCookie(user.id, tokenBytes);
 
-    c.header("Set-Cookie", `session=${cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}`);
+    c.header("Set-Cookie", sessionCookie(user.id, tokenBytes, isSecureRequest(c)));
+    return c.json({ data: { id: user.id, email: user.email }, em: "" });
+  });
+
+  /**
+   * Dev-only login bypass for automated tests (no WebAuthn).
+   * Requires ALLOW_DEV_LOGIN=1 in the environment; never set it in production.
+   */
+  api.post("/dev-login", async (c) => {
+    if (c.env.ALLOW_DEV_LOGIN !== "1") {
+      return c.json({ data: null, em: "dev login disabled" }, 403);
+    }
+    const { data } = await c.req.json<{ data: { email: string } }>();
+    const email = data?.email?.trim().toLowerCase();
+    if (!email) return c.json({ data: null, em: "email required" });
+
+    let user = await c.env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<User>();
+    if (!user) {
+      await c.env.DB.prepare("INSERT INTO users (email, display_name, created_at) VALUES (?, ?, ?)")
+        .bind(email, email.split("@")[0], now()).run();
+      user = await c.env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<User>();
+    }
+    if (!user) return c.json({ data: null, em: "user creation failed" });
+
+    const tokenHex = await createUserSession(c.env.DB, user);
+    const tokenBytes = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) tokenBytes[i] = parseInt(tokenHex.substr(i * 2, 2), 16);
+
+    c.header("Set-Cookie", sessionCookie(user.id, tokenBytes, isSecureRequest(c)));
     return c.json({ data: { id: user.id, email: user.email }, em: "" });
   });
 
   api.post("/logout", async (c) => {
+    // Revoke server-side too: clearing the cookie alone leaves a stolen token valid.
+    const cookie = c.req.header("Cookie") || "";
+    const match = cookie.match(/(?:^|;\s*)session=([^;]+)/);
+    if (match) {
+      const parsed = unpackSessionCookie(match[1]);
+      if (parsed) await removeSession(c.env.DB, parsed.userId, parsed.tokenHex);
+    }
     c.header("Set-Cookie", `session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
     return c.json({ data: null, em: "" });
   });

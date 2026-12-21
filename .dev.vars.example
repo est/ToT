@@ -1,2 +1,9 @@
-# 复制为 .dev.vars 填入你的 key，本地 dev 自动读取
+# 复制为 .dev.vars（本地 dev 自动读取，已在 .gitignore）
 # AI 供应商 API Key 已迁移到数据库，请通过 /providers.html 管理
+
+# 仅本地开发：允许 POST /api/auth/dev-login（无需 Passkey），供集成测试使用。
+# 生产环境绝对不要设置这个变量。
+ALLOW_DEV_LOGIN=1
+
+# 发给模型的上下文字符预算（默认 60000）。超长分支会丢弃最旧的节点。
+# CONTEXT_MAX_CHARS=60000

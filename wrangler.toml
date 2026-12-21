@@ -9,6 +9,7 @@ directory = "./public"
 binding = "DB"
 database_name = "tot-db"
 database_id = "efcf5810-18d3-48dd-9249-185534e83155"
+migrations_dir = "src/db/migrations"
 
 [[durable_objects.bindings]]
 name = "CHAT_SESSION_DO"

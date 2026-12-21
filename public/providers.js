@@ -3,6 +3,7 @@ const API = "/api/provider";
 async function get(path) {
   const res = await fetch(`${API}${path}`);
   const json = await res.json();
+  if (json.em === "unauthorized") { location.href = "/login"; return null; }
   if (json.em) throw new Error(json.em);
   return json.data;
 }
@@ -14,6 +15,7 @@ async function post(path, data) {
     body: JSON.stringify({ data }),
   });
   const json = await res.json();
+  if (json.em === "unauthorized") { location.href = "/login"; return null; }
   if (json.em) throw new Error(json.em);
   return json.data;
 }

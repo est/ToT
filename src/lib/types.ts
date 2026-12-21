@@ -3,6 +3,21 @@ import type { ChatSessionDO } from "../do/chat-session";
 export interface Env {
   DB: D1Database;
   CHAT_SESSION_DO: DurableObjectNamespace<ChatSessionDO>;
+  ASSETS?: Fetcher;
+  /** Set to "1" only in local dev to enable POST /api/auth/dev-login. */
+  ALLOW_DEV_LOGIN?: string;
+  /** Character budget for the LLM context built from the focus path. Default 60000. */
+  CONTEXT_MAX_CHARS?: string;
+}
+
+export interface Conversation {
+  id: string;
+  user_id: number;
+  title: string;
+  model_id: string | null;
+  meta: string;
+  created_at: number;
+  updated_at: number;
 }
 
 export interface User {
@@ -29,6 +44,7 @@ export interface Passkey {
 
 export interface AiModel {
   id: string;
+  user_id: number | null;
   provider_name: string;
   base_url: string;
   endpoint: string;
@@ -40,6 +56,8 @@ export interface AiModel {
   meta: string;
   created_at: number;
   updated_at: number;
+  /** Response-only helper: whether an API key is stored (the key itself is never returned). */
+  has_key?: number;
 }
 
 export interface ProviderGroup {
@@ -79,8 +97,8 @@ export function uuid(): string {
   return crypto.randomUUID();
 }
 
-export function blobToHex(buf: ArrayBuffer | Uint8Array): string {
-  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+export function blobToHex(buf: ArrayBuffer | Uint8Array | number[]): string {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf as ArrayBuffer);
   return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 

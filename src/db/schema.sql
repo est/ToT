@@ -1,5 +1,22 @@
+-- Canonical schema for a fresh install.
+-- For existing databases use the incremental migrations in src/db/migrations/:
+--   npx wrangler d1 migrations apply tot-db --local
+
+CREATE TABLE IF NOT EXISTS conversations (
+  id         TEXT PRIMARY KEY,
+  user_id    INTEGER NOT NULL,
+  title      TEXT NOT NULL DEFAULT '',
+  model_id   TEXT,
+  meta       TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_conversation_user ON conversations(user_id, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS ai_models (
   id            TEXT PRIMARY KEY,
+  user_id       INTEGER,
   provider_name TEXT NOT NULL,
   base_url      TEXT NOT NULL,
   endpoint      TEXT NOT NULL DEFAULT '/v1/chat/completions',
@@ -13,7 +30,8 @@ CREATE TABLE IF NOT EXISTS ai_models (
   updated_at    INTEGER NOT NULL
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_provider_model ON ai_models(base_url, model_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_provider_owner_model ON ai_models(user_id, base_url, model_id);
+CREATE INDEX IF NOT EXISTS idx_provider_owner ON ai_models(user_id, base_url);
 
 CREATE TABLE IF NOT EXISTS users (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -57,3 +75,4 @@ CREATE TABLE IF NOT EXISTS chat_nodes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_node_prefix ON chat_nodes(conv_id, prefix_idx);
+CREATE INDEX IF NOT EXISTS idx_node_conv_created ON chat_nodes(conv_id, created_at);
