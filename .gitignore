@@ -3,6 +3,7 @@ node_modules/
 .DS_Store
 .wrangler/
 .mimocode/
+.tmp/
 
 docs/compose
 *.sublime-*

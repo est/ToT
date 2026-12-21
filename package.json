@@ -1,11 +1,19 @@
 {
   "name": "ToT",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "npm run typecheck && npm run test:unit && npm run test:integration",
+    "test:all": "npm test && npm run test:e2e",
+    "test:unit": "vitest run",
+    "test:integration": "node test/integration.mjs",
+    "test:e2e": "node test/e2e.mjs",
+    "mock": "node mock/llm-server.mjs",
+    "db:migrate": "wrangler d1 migrations apply tot-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply tot-db --remote"
   },
   "dependencies": {
     "@simplewebauthn/server": "^13.3.1",
@@ -14,6 +22,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260620.1",
     "typescript": "^6.0.3",
+    "vitest": "^5.1.2",
     "wrangler": "^4.103.0"
   }
 }
